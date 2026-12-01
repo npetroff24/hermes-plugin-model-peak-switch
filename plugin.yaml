@@ -1,0 +1,60 @@
+name: model-peak-switch
+version: 2.0.0
+description: "Держит основную модель на дешёвом слоте в пиковые окна провайдера: middleware llm_request подменяет model (и уровень размышлений) в исходящем запросе, когда у базовой модели открыт множитель > 1. Окна берутся из cost.multipliers в <base_url>/models (публичный эндпоинт, без авторизации), есть ручной оверрайд. config.yaml не меняется, делегат не трогается."
+author: "npetroff24"
+kind: standalone
+provides_middleware: ["llm_request"]
+requires_hermes: ">=0.23.0"
+python_dependencies: ["httpx>=0.27,<1"]
+config_schema:
+  peak_provider:
+    type: str
+    default: opencode-go
+    label: "Пиковый слот — провайдер"
+    description: "Должен совпадать с провайдером базового слота: плагин меняет только модель внутри одного маршрута."
+  peak_model:
+    type: str
+    default: hy4-flash
+    label: "Пиковый слот — модель"
+    description: "Модель, которая работает в пиковые окна (дешёвая)."
+  peak_effort:
+    type: str
+    default: high
+    choices: [none, minimal, low, medium, high, xhigh, max, ultra]
+    label: "Пиковый слот — уровень размышлений"
+    description: "Уровни как у /reasoning. Если модель его не принимает, Hermes берёт ближайший более слабый, а если слабее ничего кроме none нет — единственный доступный."
+  base_provider:
+    type: str
+    default: opencode-go
+    label: "Базовый слот (вне пика) — провайдер"
+    description: "Провайдер модели, у которой бывают пиковые окна; отсюда же берётся каталог /models."
+  base_model:
+    type: str
+    default: deepseek-v4.1-flash
+    label: "Базовый слот (вне пика) — модель"
+  base_effort:
+    type: str
+    default: ""
+    choices: ["", none, minimal, low, medium, high, xhigh, max, ultra]
+    label: "Базовый слот — уровень размышлений"
+    description: "Пусто = не трогать: базовый слот идёт с тем уровнем, который Hermes уже собрал в запросе."
+  auto_switch:
+    type: bool
+    default: true
+    label: "Автопереключение"
+  windows_source:
+    type: str
+    default: auto
+    choices: [auto, manual]
+    label: "Источник пиковых окон"
+    description: "auto — из cost.multipliers провайдера; manual — строка manual_windows."
+  manual_windows:
+    type: str
+    default: ""
+    label: "Окна вручную (UTC)"
+    description: "Формат: mon-fri 01:00-04:00,06:00-10:00 x2 — используется только при windows_source=manual."
+  catalog_url:
+    type: str
+    default: ""
+    label: "URL каталога моделей"
+    description: "Пусто = <base_url провайдера>/models для opencode-go / opencode-zen. Для других провайдеров укажи свой URL."
