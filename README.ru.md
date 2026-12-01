@@ -32,6 +32,11 @@ hermes plugins install npetroff24/hermes-plugin-model-peak-switch
 | `windows_source` | `auto` | `auto` — из `cost.multipliers`, `manual` — строка ниже |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
 | `catalog_url` | `""` | переопределить URL каталога моделей |
+| `language` | `auto` | `auto` — как `display.language` в Hermes; `en` / `ru` — жёстко для этого плагина |
+
+Язык: по умолчанию английский и следует языку интерфейса Hermes — поставь `display.language: ru`
+(или поле `language`), и вывод `/peak`, названия окон и справка станут русскими. Подписи полей
+в настройках плагина — английские.
 
 Уровни размышлений — те же 8, что у `/reasoning` (`none…ultra`). Уровень клампится
 `agent.reasoning_effort.clamp_effort()` под то, что модель принимает: сначала ближайший более

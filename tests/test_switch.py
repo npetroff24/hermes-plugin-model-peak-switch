@@ -184,7 +184,35 @@ def test_middleware_never_raises_on_garbage():
 
 
 def test_check_text_flags_slots():
-    setup()
+    setup(language="en")
     text = ps.check_text()
     assert PEAK in text and BASE in text
-    assert "готово к бою" in text
+    assert "result: ready" in text
+
+
+def test_language_follows_hermes_ui_language(monkeypatch):
+    setup()  # language=auto
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
+    assert ps.status_text().startswith("Status:")
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru-RU")
+    assert ps.status_text().startswith("Статус:")
+
+
+def test_language_setting_overrides_hermes(monkeypatch):
+    setup(language="ru")
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
+    assert ps.status_text().startswith("Статус:")
+    setup(language="en")
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru")
+    assert ps.status_text().startswith("Status:")
+
+
+def test_help_and_commands_are_localized(monkeypatch):
+    setup()
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
+    assert "/peak — short status" in ps.handle_command("help")
+    setup(language="ru")
+    assert "/peak — короткий статус" in ps.handle_command("help")
+    assert ps.handle_command("off").startswith("автопереключение")
+    setup(language="en")
+    assert ps.handle_command("off").startswith("auto switch")

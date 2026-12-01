@@ -39,6 +39,11 @@ configured model is neither slot (the user picked a third model), the plugin lea
 | `windows_source` | `auto` | `auto` = `cost.multipliers`, `manual` = the string below |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
 | `catalog_url` | `""` | override the catalog URL (defaults to the provider's `<base_url>/models`) |
+| `language` | `auto` | `auto` follows Hermes' `display.language`; `en` / `ru` force this plugin's output |
+
+Language: the plugin speaks English by default and follows your Hermes UI language — set
+`display.language: ru` (or the `language` setting) and `/peak` output, window labels and the help
+text switch to Russian. Settings labels in the plug-in hub are English.
 
 Reasoning levels are the eight `/reasoning` levels (`none … ultra`). A level is clamped with
 Hermes' own `agent.reasoning_effort.clamp_effort()`: nearest weaker level first, and when nothing

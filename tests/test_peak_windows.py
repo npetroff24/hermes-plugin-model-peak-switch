@@ -116,7 +116,13 @@ def test_wrapping_window_covers_past_midnight():
     assert pw.is_peak(utc("2026-12-01T02:00"), win) is False
 
 
-def test_describe_is_human_readable():
-    lines = pw.describe(windows())
-    assert lines[0] == "Пн-Пт 01:00–04:00 UTC ×2"
-    assert lines[1] == "Пн-Пт 06:00–10:00 UTC ×2"
+def test_describe_is_localized():
+    lines = pw.describe(windows(), "en")
+    assert lines[0] == "Mon-Fri 01:00–04:00 UTC ×2"
+    assert lines[1] == "Mon-Fri 06:00–10:00 UTC ×2"
+    ru = pw.describe(windows(), "ru")
+    assert ru[0] == "Пн-Пт 01:00–04:00 UTC ×2"
+    # default stays English (catalog-facing)
+    assert pw.describe(windows())[0].startswith("Mon-Fri")
+    assert pw.days_label(None) == "every day"
+    assert pw.days_label(None, "ru") == "ежедневно"

@@ -19,7 +19,7 @@ def register(ctx) -> None:
     ctx.register_command(
         "peak",
         handler=peak_switch.handle_command,
-        description="Пиковые окна провайдера: переключение основной модели в запросе, статус, проверка.",
+        description="Provider peak windows: switch the main model inside the request, status, check.",
         args_hint="[status|all|check|windows|on|off]",
     )
     logger.debug("model-peak-switch registered (llm_request middleware)")

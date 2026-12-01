@@ -1,12 +1,15 @@
-"""model-peak-switch — держит основную модель на дешёвом слоте в пиковые окна провайдера.
+"""model-peak-switch — keeps the main model on a cheaper slot during a provider's peak windows.
 
-Механика: middleware ``llm_request``. Плагин ничего не пишет в ``config.yaml`` и не трогает
-агента — он подменяет ``model`` (и уровень размышлений) в уже собранном запросе, когда у базовой
-модели открыто окно с множителем > 1. Окна берутся из ``cost.multipliers`` в ``<base_url>/models``
-(публичный эндпоинт, без авторизации); есть ручной оверрайд.
+Mechanics: the ``llm_request`` middleware. The plugin never writes ``config.yaml`` and never
+touches the agent — it rewrites ``model`` (plus the reasoning level and ``max_tokens``) in the
+already-built request when the base model's catalog entry carries a ``cost.multipliers`` factor
+above 1. Windows come from ``<catalog_url>/models`` (public, no credentials), with a manual
+override.
 
-Смена возможна только внутри одного провайдера/эндпоинта: клиент, ключ и маршрут принадлежат
-сконфигурированной модели, второй провайдер плагин открыть не может.
+Switching works only inside one provider/endpoint: the client, key and route belong to the
+configured model, and a plugin cannot open a second provider route.
+
+UI language follows Hermes (``display.language``) unless the ``language`` setting forces one.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "windows_source": "auto",
     "manual_windows": "",
     "catalog_url": "",
+    "language": "auto",
 }
 
 DEFAULT_BASE_URLS = {
@@ -50,6 +54,94 @@ _CTX: Any = None
 _CATALOG_MEMO: tuple[float, str, dict] = (0.0, "", {})
 _WARNED: set[str] = set()
 _LOGGED_FIRST = False
+
+# (English, Russian) — English is the default; ``language``/``display.language`` picks the pair.
+_STRINGS: dict[str, tuple[str, str]] = {
+    # /peak status
+    "status.head": ("Status: {phase}, {model}", "Статус: {phase}, {model}"),
+    "phase.peak": ("peak", "пик"),
+    "phase.base": ("off-peak", "вне пика"),
+    "auto.off": (" (auto off)", " (авто выкл)"),
+    "next.switch": ("Next switch to {model} at {when}",
+                    "Следующее переключение на {model} в {when}"),
+    "next.unknown": ("Next switch to {model}: time not determined",
+                     "Следующее переключение на {model}: время не определено"),
+    "status.no_windows": ("Status: no peak windows ({base} ⇄ {peak})",
+                          "Статус: окон пиков нет ({base} ⇄ {peak})"),
+    # /peak all
+    "full.head_peak": ("model-peak-switch · PEAK: requests go to the peak slot",
+                       "model-peak-switch · ПИК: запросы идут на пиковый слот"),
+    "full.head_base": ("model-peak-switch · off-peak: requests go to the base slot",
+                       "model-peak-switch · вне пика: запросы идут на базовый слот"),
+    "full.head_none": ("model-peak-switch · no peak windows found — nothing to switch",
+                       "model-peak-switch · окон пиков не найдены — переключать нечего"),
+    "full.now": ("now: {local} local / {utc} UTC", "сейчас: {local} местное / {utc} UTC"),
+    "full.base_slot": ("base slot (off-peak): {provider}/{model} · effort {effort}",
+                       "базовый слот (вне пика): {provider}/{model} · effort {effort}"),
+    "full.peak_slot": ("peak slot: {provider}/{model} · effort {effort}",
+                       "пиковый слот: {provider}/{model} · effort {effort}"),
+    "full.auto": ("auto switch: {state} · windows: {source}",
+                  "автопереключение: {state} · окна: {source}"),
+    "full.catalog": ("catalog: {url} ({count} models)", "каталог: {url} — моделей: {count}"),
+    "full.last": ("last switch: {model} · effort {effort} · {at}",
+                  "последнее переключение: {model} · effort {effort} · {at}"),
+    "full.window": ("window: {window}", "окно: {window}"),
+    "full.next": ("next change: {local} local ({utc} UTC) -> {model}",
+                  "следующая смена: {local} местное ({utc} UTC) -> {model}"),
+    "full.no_config_write": ("config.yaml is not modified: only the model in the outgoing request changes",
+                             "config.yaml не меняется: правится только model в исходящем запросе"),
+    "state.on": ("on", "включено"),
+    "state.off": ("off", "выключено"),
+    "effort.untouched": ("as configured (untouched)", "как в конфиге (не трогаем)"),
+    # /peak windows
+    "windows.none": ("no windows found for {provider}/{model} (source: {source}). "
+                     "Check the slots, catalog_url or set manual_windows.",
+                     "окна не найдены для {provider}/{model} (источник: {source}). "
+                     "Проверь слоты, catalog_url или задай manual_windows."),
+    "windows.head": ("peak windows of {provider}/{model} (source: {source}):",
+                     "окна пиков {provider}/{model} (источник: {source}):"),
+    "windows.now": ("now {phase} ({utc} UTC)", "сейчас {phase} ({utc} UTC)"),
+    # /peak check
+    "check.no_catalog": ("✗ catalog not fetched ({url}). Check the network, the provider or catalog_url.",
+                         "✗ каталог не получен ({url}). Проверь сеть, провайдера или catalog_url."),
+    "check.catalog": ("catalog: {url} — {count} models", "каталог: {url} — моделей: {count}"),
+    "check.missing": ("✗ {slot}: model {model!r} is missing at {provider}",
+                      "✗ {slot}: модели {model!r} нет у {provider}"),
+    "check.slot": ("✓ {slot}: {model} · effort {note}", "✓ {slot}: {model} · effort {note}"),
+    "check.output": (" · output {limit}", " · output {limit}"),
+    "check.level_unsupported": (" ✗ level not supported", " ✗ уровень не поддерживается"),
+    "check.effort_unset": ("not set (as in config)", "не задан (как в конфиге)"),
+    "check.route_split": ("✗ slots use different providers: switching works only inside one route",
+                          "✗ слоты на разных провайдерах: смена возможна только внутри одного маршрута"),
+    "check.route_ok": ("✓ single route: {provider}", "✓ маршрут один: {provider}"),
+    "check.same_model": ("✗ both slots point at the same model — nothing to switch",
+                         "✗ слоты указывают на одну модель — переключать нечего"),
+    "check.windows": ("{mark} windows: {count} (source: {source})",
+                      "{mark} окон: {count} (источник: {source})"),
+    "check.ready": ("result: ready", "итог: готово к бою"),
+    "check.issues": ("result: issues above", "итог: есть замечания выше"),
+    # command plumbing
+    "cmd.auto": ("auto switch {state}", "автопереключение {state}"),
+    "cmd.unknown": ("unknown command: {action}", "неизвестная команда: {action}"),
+    "cmd.error": ("/peak {action} failed: {error}", "ошибка /peak {action}: {error}"),
+}
+
+_HELP = {
+    "en": (
+        "/peak — short status (phase and the next switch)\n"
+        "/peak all — details: slots, windows, catalog, last switch\n"
+        "/peak check — validate the slots against the catalog: models, levels, limits\n"
+        "/peak windows — refresh windows from /models\n"
+        "/peak on | off — toggle automatic switching"
+    ),
+    "ru": (
+        "/peak — короткий статус (фаза и следующее переключение)\n"
+        "/peak all — детали: слоты, окна, каталог, последнее переключение\n"
+        "/peak check — проверка слотов по каталогу: модели, уровни, лимиты\n"
+        "/peak windows — свежие окна из /models\n"
+        "/peak on | off — включить/выключить автопереключение"
+    ),
+}
 
 
 # --------------------------------------------------------------------------- settings / state
@@ -89,6 +181,30 @@ def _state_set(key: str, value: Any) -> None:
         _CTX.state.set(key, value)
     except Exception:
         logger.debug("model-peak-switch: state write failed for %s", key, exc_info=True)
+
+
+def _hermes_ui_language() -> str:
+    """Hermes' own UI language (``display.language``); public module, cached in-process."""
+    try:
+        from hermes_cli.config import load_config
+        value = ((load_config() or {}).get("display") or {}).get("language")
+    except Exception:
+        return "en"
+    return str(value or "").strip().lower()
+
+
+def _language() -> str:
+    """``en``/``ru``: the setting wins, ``auto`` follows Hermes' UI language."""
+    choice = str(_setting("language") or "auto").strip().lower()
+    if choice in {"en", "ru"}:
+        return choice
+    return "ru" if _hermes_ui_language().split("-")[0] == "ru" else "en"
+
+
+def _t(key: str, **kwargs: Any) -> str:
+    en, ru = _STRINGS.get(key, (key, key))
+    template = ru if _language() == "ru" else en
+    return template.format(**kwargs) if kwargs else template
 
 
 def _slot(name: str) -> dict[str, str]:
@@ -163,7 +279,7 @@ def _catalog(*, force: bool = False) -> dict[str, dict]:
     url = _catalog_url()
     if not url:
         _warn_once("no-catalog-url",
-                   "model-peak-switch: нет URL каталога для провайдера %r — задай catalog_url",
+                   "model-peak-switch: no catalog URL for provider %r — set catalog_url",
                    _slot("base")["provider"])
         return {}
     memo_at, memo_url, memo_value = _CATALOG_MEMO
@@ -299,7 +415,7 @@ def rewrite_request(request: dict[str, Any], now: datetime, *,
     base_provider = _slot("base")["provider"]
     if provider and base_provider and provider.strip().lower() != base_provider.strip().lower():
         _warn_once(f"route:{provider}",
-                   "model-peak-switch: запрос идёт через %r, а слоты настроены на %r — не переключаю",
+                   "model-peak-switch: request goes through %r but the slots target %r — not switching",
                    provider, base_provider)
         return None
     new_request = dict(request)
@@ -316,8 +432,8 @@ def on_llm_request(request=None, **kwargs):
         if not _LOGGED_FIRST:
             _LOGGED_FIRST = True
             windows, source = peak_windows()
-            logger.info("model-peak-switch: llm_request middleware активен (%d окон, источник=%s, "
-                        "слоты %s <-> %s)", len(windows), source,
+            logger.info("model-peak-switch: llm_request middleware active (%d window(s), source=%s, "
+                        "slots %s <-> %s)", len(windows), source,
                         _slot("base")["model"], _slot("peak")["model"])
         if not isinstance(request, dict):
             return None
@@ -333,8 +449,8 @@ def on_llm_request(request=None, **kwargs):
                 "provider": target["provider"], "model": target["model"],
                 "effort": target["effort"],
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-            logger.info("model-peak-switch: запросы -> %s/%s (effort %s)",
-                        target["provider"], target["model"], target["effort"] or "как в конфиге")
+            logger.info("model-peak-switch: requests -> %s/%s (effort %s)",
+                        target["provider"], target["model"], target["effort"] or "as configured")
         return {"request": new_request, "reason": f"peak-switch:{target['phase']}",
                 "name": PLUGIN_NAME}
     except Exception:
@@ -345,15 +461,6 @@ def on_llm_request(request=None, **kwargs):
 
 # --------------------------------------------------------------------------- /peak command
 
-_HELP = (
-    "/peak — короткий статус (фаза и следующее переключение)\n"
-    "/peak all — детали: слоты, окна, каталог, последнее переключение\n"
-    "/peak check — проверка слотов: модели в каталоге, уровни, лимиты\n"
-    "/peak windows — свежие окна из /models провайдера\n"
-    "/peak on | off — включить/выключить автопереключение"
-)
-
-
 def _fmt_local(moment: datetime) -> str:
     return moment.astimezone().strftime("%d.%m %H:%M")
 
@@ -362,7 +469,7 @@ def _effort_label(slot: dict[str, str]) -> str:
     """``high`` as configured, plus ``-> low`` when the model forces a weaker level."""
     requested = str(slot.get("effort") or "").strip().lower()
     if not requested:
-        return "как в конфиге (не трогаем)"
+        return _t("effort.untouched")
     effective = effective_effort(slot)
     if effective and effective != requested:
         return f"{requested}->{effective}"
@@ -375,20 +482,21 @@ def status_text() -> str:
     windows, _source = peak_windows()
     base, peak = _slot("base"), _slot("peak")
     if not windows:
-        return f"Статус: окон пиков нет ({base['model']} ⇄ {peak['model']})"
+        return _t("status.no_windows", base=base["model"], peak=peak["model"])
     in_peak = pw.is_peak(now, windows)
     active, other = (peak, base) if in_peak else (base, peak)
-    head = f"Статус: {'пик' if in_peak else 'вне пика'}, {active['model']}"
+    head = _t("status.head", phase=_t("phase.peak" if in_peak else "phase.base"),
+              model=active["model"])
     if not _auto_enabled():
-        head += " (авто выкл)"
+        head += _t("auto.off")
     nxt = _next_change(now, windows)
     if nxt is None:
-        return f"{head}\nСледующее переключение на {other['model']}: время не определено"
+        return f"{head}\n" + _t("next.unknown", model=other["model"])
     local = nxt.astimezone()
     when = local.strftime("%H:%M")
     if local.date() != now.astimezone().date():
         when += f" ({local.strftime('%d.%m')})"
-    return f"{head}\nСледующее переключение на {other['model']} в {when}"
+    return f"{head}\n" + _t("next.switch", model=other["model"], when=when)
 
 
 def status_full_text() -> str:
@@ -397,30 +505,31 @@ def status_full_text() -> str:
     base, peak = _slot("base"), _slot("peak")
     applied = _state_get(_STATE_APPLIED) or {}
     if not windows:
-        head = "окна пиков не найдены — переключать нечего"
+        head = _t("full.head_none")
     elif pw.is_peak(now, windows):
-        head = "ПИК: запросы идут на пиковый слот"
+        head = _t("full.head_peak")
     else:
-        head = "вне пика: запросы идут на базовый слот"
+        head = _t("full.head_base")
     lines = [
-        f"model-peak-switch · {head}",
-        f"сейчас: {now.astimezone().strftime('%d.%m %H:%M')} местное / {now.strftime('%H:%M')} UTC",
-        f"базовый слот (вне пика): {base['provider']}/{base['model']} · effort {_effort_label(base)}",
-        f"пиковый слот: {peak['provider']}/{peak['model']} · effort {_effort_label(peak)}",
-        f"автопереключение: {'включено' if _auto_enabled() else 'выключено'} · окна: {source}",
-        f"каталог: {_catalog_url() or '—'} ({len(_catalog())} моделей)",
+        head,
+        _t("full.now", local=now.astimezone().strftime("%d.%m %H:%M"), utc=now.strftime("%H:%M")),
+        _t("full.base_slot", provider=base["provider"], model=base["model"],
+           effort=_effort_label(base)),
+        _t("full.peak_slot", provider=peak["provider"], model=peak["model"],
+           effort=_effort_label(peak)),
+        _t("full.auto", state=_t("state.on" if _auto_enabled() else "state.off"), source=source),
+        _t("full.catalog", url=_catalog_url() or "—", count=len(_catalog())),
     ]
     if applied:
-        lines.append(f"последнее переключение: {applied.get('model', '?')} · "
-                     f"effort {applied.get('effort') or '—'} · {applied.get('at', '?')}")
-    for line in pw.describe(windows):
-        lines.append(f"окно: {line}")
+        lines.append(_t("full.last", model=applied.get("model", "?"),
+                        effort=applied.get("effort") or "—", at=applied.get("at", "?")))
+    for line in pw.describe(windows, _language()):
+        lines.append(_t("full.window", window=line))
     nxt = _next_change(now, windows)
     if nxt is not None:
         target = base["model"] if pw.is_peak(now, windows) else peak["model"]
-        lines.append(f"следующая смена: {_fmt_local(nxt)} местное "
-                     f"({nxt.strftime('%H:%M')} UTC) -> {target}")
-    lines.append("конфиг не меняется: правится только model в исходящем запросе")
+        lines.append(_t("full.next", local=_fmt_local(nxt), utc=nxt.strftime("%H:%M"), model=target))
+    lines.append(_t("full.no_config_write"))
     return "\n".join(lines)
 
 
@@ -429,13 +538,13 @@ def windows_text() -> str:
     _catalog(force=True)
     windows, source = peak_windows()
     if not windows:
-        return (f"окна не найдены для {base['provider']}/{base['model']} (источник: {source}). "
-                f"Проверь слоты, catalog_url или задай manual_windows.")
-    lines = [f"окна пиков {base['provider']}/{base['model']} (источник: {source}):"]
-    lines.extend(f"  {line}" for line in pw.describe(windows))
+        return _t("windows.none", provider=base["provider"], model=base["model"], source=source)
+    lines = [_t("windows.head", provider=base["provider"], model=base["model"], source=source)]
+    lines.extend(f"  {line}" for line in pw.describe(windows, _language()))
     now = datetime.now(timezone.utc)
-    lines.append(f"сейчас {'ПИК' if pw.is_peak(now, windows) else 'вне пика'} "
-                 f"({now.strftime('%H:%M')} UTC)")
+    lines.append(_t("windows.now",
+                    phase=_t("phase.peak" if pw.is_peak(now, windows) else "phase.base"),
+                    utc=now.strftime("%H:%M")))
     return "\n".join(lines)
 
 
@@ -444,15 +553,15 @@ def check_text() -> str:
     base, peak = _slot("base"), _slot("peak")
     catalog = _catalog(force=True)
     if not catalog:
-        return (f"✗ каталог не получен ({_catalog_url() or 'URL не задан'}). "
-                f"Проверь сеть, провайдера или catalog_url.")
-    lines = [f"каталог: {_catalog_url()} — {len(catalog)} моделей"]
+        return _t("check.no_catalog", url=_catalog_url() or "—")
+    lines = [_t("check.catalog", url=_catalog_url(), count=len(catalog))]
     ok = True
     for slot in (base, peak):
         entry = catalog.get(slot["model"])
         if entry is None:
             ok = False
-            lines.append(f"✗ {slot['slot']}: модели {slot['model']!r} нет у {slot['provider']}")
+            lines.append(_t("check.missing", slot=slot["slot"], model=slot["model"],
+                            provider=slot["provider"]))
             continue
         wanted = slot["effort"]
         if wanted:
@@ -460,25 +569,26 @@ def check_text() -> str:
             note = effective if effective == wanted else f"{wanted}->{effective}"
             if entry.get("efforts") and effective not in entry["efforts"]:
                 ok = False
-                note += " ✗ уровень не поддерживается"
+                note += _t("check.level_unsupported")
         else:
-            note = "не задан (как в конфиге)"
+            note = _t("check.effort_unset")
         output = entry.get("output")
-        lines.append(f"✓ {slot['slot']}: {slot['model']} · effort {note}"
-                     + (f" · output {output}" if output else ""))
+        lines.append(_t("check.slot", slot=slot["slot"], model=slot["model"], note=note)
+                     + (_t("check.output", limit=output) if output else ""))
     if base["provider"].strip().lower() != peak["provider"].strip().lower():
         ok = False
-        lines.append("✗ слоты на разных провайдерах: смена возможна только внутри одного маршрута")
+        lines.append(_t("check.route_split"))
     else:
-        lines.append(f"✓ маршрут один: {base['provider']}")
+        lines.append(_t("check.route_ok", provider=base["provider"]))
     if base["model"] == peak["model"]:
         ok = False
-        lines.append("✗ слоты указывают на одну модель — переключать нечего")
+        lines.append(_t("check.same_model"))
     windows, source = peak_windows()
-    lines.append(f"{'✓' if windows else '✗'} окон: {len(windows)} (источник: {source})")
+    lines.append(_t("check.windows", mark="✓" if windows else "✗",
+                    count=len(windows), source=source))
     if not windows:
         ok = False
-    lines.append("итог: " + ("готово к бою" if ok else "есть замечания выше"))
+    lines.append(_t("check.ready" if ok else "check.issues"))
     return "\n".join(lines)
 
 
@@ -487,7 +597,7 @@ def handle_command(raw_args: str) -> str:
     action = (argv[0].lower() if argv else "status")
     try:
         if action in {"help", "-h", "--help", "?"}:
-            return _HELP
+            return _HELP[_language()]
         if action == "status":
             return status_text()
         if action in {"all", "full", "-v"}:
@@ -504,8 +614,8 @@ def handle_command(raw_args: str) -> str:
                     _CTX.set_config("auto_switch", enabled)
                 except Exception:
                     logger.debug("model-peak-switch: settings write failed", exc_info=True)
-            return f"автопереключение {'включено' if enabled else 'выключено'}"
+            return _t("cmd.auto", state=_t("state.on" if enabled else "state.off"))
     except Exception as exc:
         logger.warning("model-peak-switch: /peak %s failed: %s", action, exc, exc_info=True)
-        return f"ошибка /peak {action}: {exc}"
-    return f"неизвестная команда: {action}\n\n{_HELP}"
+        return _t("cmd.error", action=action, error=exc)
+    return _t("cmd.unknown", action=action) + "\n\n" + _HELP[_language()]

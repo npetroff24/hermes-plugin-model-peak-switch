@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_LABELS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+DAY_LABELS_EN = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_EVERY_DAY = {"en": "every day", "ru": "ежедневно"}
 
 _DAY_INDEX = {name: i for i, name in enumerate(DAY_NAMES)}
 for _name, _i in tuple(_DAY_INDEX.items()):
@@ -220,20 +222,21 @@ def _num(value: float) -> str:
     return f"{value:g}"
 
 
-def days_label(days: frozenset[int] | None) -> str:
+def days_label(days: frozenset[int] | None, lang: str = "en") -> str:
+    labels = DAY_LABELS if lang == "ru" else DAY_LABELS_EN
     if days is None or len(days) == 7:
-        return "ежедневно"
+        return _EVERY_DAY.get(lang, _EVERY_DAY["en"])
     ordered = sorted(days)
     if len(ordered) >= 3 and ordered == list(range(ordered[0], ordered[-1] + 1)):
-        return f"{DAY_LABELS[ordered[0]]}-{DAY_LABELS[ordered[-1]]}"
-    return ",".join(DAY_LABELS[i] for i in ordered)
+        return f"{labels[ordered[0]]}-{labels[ordered[-1]]}"
+    return ",".join(labels[i] for i in ordered)
 
 
-def describe(windows) -> list[str]:
-    """Human lines like ``Пн-Пт 01:00–04:00 UTC ×2`` (merged when identical)."""
+def describe(windows, lang: str = "en") -> list[str]:
+    """Human lines like ``Mon-Fri 01:00–04:00 UTC ×2`` (``Пн-Пт`` for ``lang="ru"``)."""
     lines: list[str] = []
     for window in windows or ():
-        lines.append(f"{days_label(window.days)} {_fmt_minutes(window.start)}–"
+        lines.append(f"{days_label(window.days, lang)} {_fmt_minutes(window.start)}–"
                      f"{_fmt_minutes(window.end)} UTC ×{_num(window.factor)}")
     return lines
 
