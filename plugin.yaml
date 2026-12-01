@@ -1,10 +1,12 @@
 name: model-peak-switch
-version: 2.0.0
-description: "Держит основную модель на дешёвом слоте в пиковые окна провайдера: middleware llm_request подменяет model (и уровень размышлений) в исходящем запросе, когда у базовой модели открыт множитель > 1. Окна берутся из cost.multipliers в <base_url>/models (публичный эндпоинт, без авторизации), есть ручной оверрайд. config.yaml не меняется, делегат не трогается."
+version: 2.0.1
+description: "Keeps the Hermes main model on a cheaper slot while the provider charges peak multipliers: an llm_request middleware rewrites model (and reasoning level, and max_tokens) in the outgoing request when the base model's cost.multipliers factor is above 1. Peak windows come from the provider's public /models catalog, with a manual override. Never writes config.yaml; the delegate is untouched. Settings and /peak output are in Russian."
 author: "npetroff24"
 kind: standalone
 provides_middleware: ["llm_request"]
 requires_hermes: ">=0.23.0"
+license: MIT
+homepage: https://github.com/npetroff24/hermes-plugin-model-peak-switch
 python_dependencies: ["httpx>=0.27,<1"]
 config_schema:
   peak_provider:

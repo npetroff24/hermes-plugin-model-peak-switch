@@ -1,62 +1,81 @@
 # model-peak-switch
 
-Держит **основную модель** Hermes на дешёвом слоте в пиковые окна провайдера. В окна с
-множителем `> 1` (`cost.multipliers` в `<base_url>/models`) запрос уходит на пиковый слот, вне
-окон — на базовый.
+**English** · [Русский](README.ru.md)
 
-Механика — middleware `llm_request`: плагин **не пишет в `config.yaml`** и не трогает агента,
-он подменяет `model` (и уровень размышлений, и `max_tokens` под лимит целевой модели) в уже
-собранном запросе. Делегат (`delegation.*`), MoA и вспомогательные вызовы не затрагиваются.
+Keeps the Hermes **main model** on a cheaper slot while the provider is charging peak
+multipliers. When the base model's catalog entry has `cost.multipliers` with a factor `> 1`, the
+outgoing request goes to the peak slot; outside those windows it goes back to the base slot.
 
-## Ограничение, которое надо знать
+Install:
 
-Смена возможна только **внутри одного провайдера и эндпоинта**: клиент, ключ и base_url
-принадлежат сконфигурированной модели, второй провайдер плагин открыть не может. Если в конфиге
-стоит третья модель (не из слотов), плагин её не трогает.
+```bash
+hermes plugins install npetroff24/hermes-plugin-model-peak-switch
+```
 
-## Настройки
+## How it works
 
-| ключ | по умолчанию | смысл |
+A single `llm_request` middleware rewrites the **already-built request** — `model`, the reasoning
+level, and `max_tokens` clamped to the target model's output limit. It **never writes
+`config.yaml`** and never touches the agent, the delegate (`delegation.*`), MoA or auxiliary
+calls. Nothing else in the payload changes, and the dict Hermes built is not mutated.
+
+Peak windows are not hardcoded: they are read from the provider's own model catalog
+(`cost.multipliers`, e.g. `mon..fri 01:00–04:00 & 06:00–10:00 UTC, factor 2`), cached for six
+hours. A manual window string is available as an override.
+
+## Known constraint
+
+Switching works only **inside one provider and one endpoint**: the HTTP client, credential and
+base_url belong to the configured model, so a plugin cannot open a second provider route. If the
+configured model is neither slot (the user picked a third model), the plugin leaves it alone.
+
+## Settings
+
+| key | default | meaning |
 |---|---|---|
-| `peak_provider` / `peak_model` / `peak_effort` | `opencode-go` / `hy4-flash` / `high` | слот, который работает в пик |
-| `base_provider` / `base_model` / `base_effort` | `opencode-go` / `deepseek-v4.1-flash` / пусто | слот вне пика; его `/models` даёт окна |
-| `auto_switch` | `true` | автопереключение |
-| `windows_source` | `auto` | `auto` — из `cost.multipliers`, `manual` — строка ниже |
+| `peak_provider` / `peak_model` / `peak_effort` | `opencode-go` / `hy4-flash` / `high` | the slot that serves peak windows |
+| `base_provider` / `base_model` / `base_effort` | `opencode-go` / `deepseek-v4.1-flash` / empty | the slot outside them; its catalog entry supplies the windows |
+| `auto_switch` | `true` | automatic switching on/off |
+| `windows_source` | `auto` | `auto` = `cost.multipliers`, `manual` = the string below |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
-| `catalog_url` | `""` | переопределить URL каталога моделей |
+| `catalog_url` | `""` | override the catalog URL (defaults to the provider's `<base_url>/models`) |
 
-Уровни размышлений — те же 8, что у `/reasoning` (`none…ultra`). Уровень клампится
-`agent.reasoning_effort.clamp_effort()` под то, что модель принимает: сначала ближайший более
-слабый; если слабее нет ничего кроме `none` (у `hy4-flash` набор `none|high`) — единственный
-доступный. Пустой `base_effort` = «не трогать», запрос идёт с тем уровнем, который собрал Hermes.
+Reasoning levels are the eight `/reasoning` levels (`none … ultra`). A level is clamped with
+Hermes' own `agent.reasoning_effort.clamp_effort()`: nearest weaker level first, and when nothing
+weaker exists except `none` (hy4-flash accepts `none|high`), the only available one. An empty
+`base_effort` means "don't touch" — the request keeps the level Hermes built.
 
-## Команды
-
-```
-/peak            статус в две строки: фаза + следующее переключение
-/peak all        слоты, окна, каталог, последнее переключение
-/peak check      проверка слотов по каталогу: модели, уровни, лимиты, маршрут
-/peak windows    свежие окна из /models
-/peak on|off     автопереключение
-```
-
-## Данные и сеть
-
-- Один HTTP GET на `<catalog_url или base_url провайдера>/models` (для opencode-go это
-  `https://opencode.ai/zen/go/v1/models`), кэш 6 часов в памяти и в
-  `<hermes home>/plugin-data/<id>/state.json`. **Креденшелы не читаются и не отправляются** —
-  эндпоинт публичный; `Authorization` не ставится.
-- Состояние: только последнее переключение и кэш каталога.
-- Ничего не пишется за пределы `<hermes home>/plugin-data/<id>/`.
-
-## Тесты
+## Commands
 
 ```
+/peak            two-line status: current phase + next switch
+/peak all        slots, windows, catalog, last switch
+/peak check      validate slots against the catalog: models, levels, limits, route
+/peak windows    refresh windows from /models
+/peak on|off     toggle automatic switching
+```
+
+## Data and network
+
+- One unauthenticated HTTP GET to `<catalog_url or provider base_url>/models` (for opencode-go:
+  `https://opencode.ai/zen/go/v1/models`), cached 6 hours in memory and in
+  `<hermes home>/plugin-data/<id>/state.json`. **No credentials are read or sent** — the endpoint
+  is public and no `Authorization` header is set.
+- State kept: the last switch and the catalog cache. Nothing is written outside
+  `<hermes home>/plugin-data/<id>/`.
+- No subprocesses, no telemetry, no self-updating code.
+
+## Tests
+
+```bash
 hermes-agent/venv/Scripts/python.exe -m pytest tests -q --rootdir=tests
 ```
 
-`tests/test_peak_windows.py` — математика окон (границы, выходные, пятница→понедельник,
-ручной формат, json-roundtrip). `tests/test_switch.py` — переписывание запроса: модель,
-уровень (обе проводные формы: `extra_body.reasoning.effort` и `reasoning_effort`), клампинг
-`max_tokens`, отсутствие перезаписи чужой модели/чужого провайдера, выключенный авторежим,
-контракт middleware-ответа.
+`tests/test_peak_windows.py` — window math: half-open boundaries, weekends, Friday→Monday,
+manual format, JSON round-trip. `tests/test_switch.py` — request rewriting: model, reasoning in
+both wire shapes (`extra_body.reasoning.effort` and `reasoning_effort`), `max_tokens` clamping,
+no rewrite of an unrelated model or provider, disabled auto mode, the middleware return contract.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
