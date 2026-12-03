@@ -54,6 +54,8 @@ _CTX: Any = None
 _CATALOG_MEMO: tuple[float, str, dict] = (0.0, "", {})
 _WARNED: set[str] = set()
 _LOGGED_FIRST = False
+_REWRITE_LOG_AT = 0.0
+_REWRITE_LOG_EVERY = 600.0
 
 # (English, Russian) — English is the default; ``language``/``display.language`` picks the pair.
 _STRINGS: dict[str, tuple[str, str]] = {
@@ -427,7 +429,7 @@ def rewrite_request(request: dict[str, Any], now: datetime, *,
 
 def on_llm_request(request=None, **kwargs):
     """``llm_request`` middleware: rewrite the outgoing model when the phase demands it."""
-    global _LOGGED_FIRST
+    global _LOGGED_FIRST, _REWRITE_LOG_AT
     try:
         if not _LOGGED_FIRST:
             _LOGGED_FIRST = True
@@ -442,6 +444,7 @@ def on_llm_request(request=None, **kwargs):
         if outcome is None:
             return None
         new_request, target = outcome
+        original = str(request.get("model") or "?")
         applied = _state_get(_STATE_APPLIED) or {}
         if applied.get("model") != target["model"]:
             _state_set(_STATE_APPLIED, {
@@ -449,8 +452,15 @@ def on_llm_request(request=None, **kwargs):
                 "provider": target["provider"], "model": target["model"],
                 "effort": target["effort"],
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-            logger.info("model-peak-switch: requests -> %s/%s (effort %s)",
-                        target["provider"], target["model"], target["effort"] or "as configured")
+        # Log every rewrite (throttled): the UI always shows the configured model, so this
+        # line is the only direct evidence that the wire request actually changed.
+        stamp = _time.time()
+        if stamp - _REWRITE_LOG_AT >= _REWRITE_LOG_EVERY:
+            _REWRITE_LOG_AT = stamp
+            logger.info("model-peak-switch: outgoing request %s -> %s/%s "
+                        "(phase=%s, effort=%s; config/UI model stays %s)",
+                        original, target["provider"], target["model"], target["phase"],
+                        target["effort"] or "as configured", original)
         return {"request": new_request, "reason": f"peak-switch:{target['phase']}",
                 "name": PLUGIN_NAME}
     except Exception:

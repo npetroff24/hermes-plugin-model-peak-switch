@@ -1,5 +1,5 @@
 name: model-peak-switch
-version: 2.1.0
+version: 2.1.1
 description: "Keeps the Hermes main model on a cheaper slot while the provider charges peak multipliers: an llm_request middleware rewrites model (plus reasoning level and max_tokens) in the outgoing request when the base model's cost.multipliers factor is above 1. Peak windows come from the provider's public /models catalog, with a manual override. Never writes config.yaml; the delegate is untouched. UI language follows Hermes' display.language (English by default, Russian available)."
 author: "npetroff24"
 kind: standalone
