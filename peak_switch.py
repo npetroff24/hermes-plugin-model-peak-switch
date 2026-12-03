@@ -398,9 +398,14 @@ def _clamp_max_tokens(request: dict[str, Any], model: str) -> bool:
 
 
 def rewrite_request(request: dict[str, Any], now: datetime, *,
-                    provider: str = "") -> Optional[tuple[dict[str, Any], dict[str, str]]]:
+                    provider: str = "", agent_model: str = "") -> Optional[tuple[dict[str, Any], dict[str, str]]]:
     """Return ``(new_request, target)`` when this request must run on the other slot."""
     if not isinstance(request, dict) or not _auto_enabled():
+        return None
+    base = _slot("base")
+    # ``agent_model`` is the *agent* that made the call (llm_request context), not the payload.
+    # A delegate has its own agent.model — leave it alone even if it happens to use the same id.
+    if agent_model and base["model"] and agent_model.strip().lower() != base["model"].strip().lower():
         return None
     target = decide(now)
     if target is None:
@@ -409,12 +414,12 @@ def rewrite_request(request: dict[str, Any], now: datetime, *,
     if not current_model or current_model == target["model"]:
         return None
     # Only the two managed models: a third one is the user's own pick, never overwritten.
-    managed = {_slot("base")["model"], _slot("peak")["model"]}
+    managed = {base["model"], _slot("peak")["model"]}
     managed.discard("")
     if current_model not in managed:
         return None
     # A different provider means a client/key/endpoint this plugin cannot open.
-    base_provider = _slot("base")["provider"]
+    base_provider = base["provider"]
     if provider and base_provider and provider.strip().lower() != base_provider.strip().lower():
         _warn_once(f"route:{provider}",
                    "model-peak-switch: request goes through %r but the slots target %r — not switching",
@@ -440,7 +445,8 @@ def on_llm_request(request=None, **kwargs):
         if not isinstance(request, dict):
             return None
         outcome = rewrite_request(request, datetime.now(timezone.utc),
-                                  provider=str(kwargs.get("provider") or ""))
+                                  provider=str(kwargs.get("provider") or ""),
+                                  agent_model=str(kwargs.get("model") or ""))
         if outcome is None:
             return None
         new_request, target = outcome

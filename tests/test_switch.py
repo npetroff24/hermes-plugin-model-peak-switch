@@ -190,6 +190,27 @@ def test_check_text_flags_slots():
     assert "result: ready" in text
 
 
+def test_delegate_and_unmanaged_models_are_never_rewritten():
+    setup()
+    request = body()
+    # The delegate is a different agent: its requests are left alone even if it uses the same id.
+    assert ps.rewrite_request(dict(request), tue_peak()) is not None
+    assert ps.rewrite_request(dict(request), tue_peak(),
+                              agent_model="muse-spark-1.3-contributor") is None
+    assert ps.rewrite_request(dict(request), tue_peak(), agent_model=BASE) is not None
+    # A main model outside the two slots is the user's own pick: no silent rewrite.
+    assert ps.rewrite_request({"model": "gpt-5.2"}, tue_peak()) is None
+
+
+def test_middleware_receives_agent_model_from_context():
+    ctx = setup(windows_source="manual", manual_windows="00:00-23:59 x2")
+    assert ps.on_llm_request(request=body(), provider=PROVIDER,
+                             model="muse-spark-1.3-contributor") is None
+    assert ctx.state.data.get(ps._STATE_APPLIED) is None
+    result = ps.on_llm_request(request=body(), provider=PROVIDER, model=BASE)
+    assert result["request"]["model"] == PEAK
+
+
 def test_language_follows_hermes_ui_language(monkeypatch):
     setup()  # language=auto
     monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")

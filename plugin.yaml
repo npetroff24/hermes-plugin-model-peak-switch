@@ -1,6 +1,6 @@
 name: model-peak-switch
-version: 2.1.1
-description: "Keeps the Hermes main model on a cheaper slot while the provider charges peak multipliers: an llm_request middleware rewrites model (plus reasoning level and max_tokens) in the outgoing request when the base model's cost.multipliers factor is above 1. Peak windows come from the provider's public /models catalog, with a manual override. Never writes config.yaml; the delegate is untouched. UI language follows Hermes' display.language (English by default, Russian available)."
+version: 2.1.2
+description: "Keeps the Hermes main model on a cheaper slot during provider peak windows: an llm_request middleware rewrites model, reasoning level and max_tokens in the outgoing request. config.yaml, the agent and the delegate are untouched — the UI keeps showing the configured model, so verify rewrites in the agent log. Windows come from the public /models catalog (cost.multipliers > 1) or from manual settings; set base_model to your actual main model and keep both slots on one provider route. UI language follows Hermes' display.language (English default, Russian available)."
 author: "npetroff24"
 kind: standalone
 provides_middleware: ["llm_request"]

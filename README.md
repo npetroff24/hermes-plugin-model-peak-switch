@@ -23,6 +23,34 @@ Peak windows are not hardcoded: they are read from the provider's own model cata
 (`cost.multipliers`, e.g. `mon..fri 01:00–04:00 & 06:00–10:00 UTC, factor 2`), cached for six
 hours. A manual window string is available as an override.
 
+## Read this before using other models
+
+The bar at the bottom of Hermes always shows the **configured** model (e.g. `deepseek-v4.1-flash`)
+— that is `agent.model`, and this plugin deliberately does not change it. Only the model in the
+outgoing request changes, so the UI is not a live indicator. Proof is in the agent log (once per
+10 minutes):
+
+```
+model-peak-switch: outgoing request deepseek-v4.1-flash -> opencode-go/hy4-flash
+(phase=peak, effort=high; config/UI model stays deepseek-v4.1-flash)
+```
+
+`/peak` shows the phase and the next switch; `/peak check` validates both slots against the
+catalog.
+
+If you change the main model yourself:
+
+1. Set `base_model` (and `base_provider`) to the new main model, otherwise the plugin keeps
+   watching the old one and **does nothing** for your new model.
+2. `windows_source: auto` needs `cost.multipliers > 1` on **that** model. Most models have none —
+   then there are no windows and nothing switches. Use `windows_source: manual` +
+   `manual_windows` if you still want a schedule.
+3. `peak_provider` must be the same route as `base_provider` — a cross-provider switch is refused.
+
+The delegate is never rewritten: the middleware checks the model of the *calling agent* and skips
+anything that is not `base_model`. Keep the delegate on a distinct model id — if you set it to the
+same id as `base_model`, Hermes' public middleware context cannot tell the two agents apart.
+
 ## Known constraint
 
 Switching works only **inside one provider and one endpoint**: the HTTP client, credential and
