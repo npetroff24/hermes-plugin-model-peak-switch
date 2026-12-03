@@ -3,9 +3,10 @@
 The single source of truth is the ``llm_request`` context (``model``, ``provider``, ``base_url``,
 ``platform``, ``session_id``), not a plugin ``base_model`` setting. During that model's peak
 windows the outgoing request is sent to the configured ``peak_model``; outside them it stays on
-the model Hermes chose. The plugin never writes ``config.yaml``, never touches ``agent.model`` or
-``delegation.*``; it only rewrites ``model`` (plus reasoning level and ``max_tokens``) in the
-outgoing payload. Delegates (``platform == 'subagent'``) are skipped.
+the model Hermes chose. The plugin never writes the model route in ``config.yaml``, never touches
+``agent.model`` or ``delegation.*``; it only rewrites ``model`` (plus reasoning level and
+``max_tokens``) in the outgoing payload. Its own ``auto_switch`` setting is persisted by
+``/peak on|off``. Delegates (``platform == 'subagent'``) are skipped.
 
 Peak windows come from ``<base_url>/models`` (``cost.multipliers``), cached in memory and plugin
 state for six hours; the network is never touched on the request hot path.
@@ -25,6 +26,7 @@ from . import peak_windows as pw
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "model-peak-switch"
+PLUGIN_VERSION = "3.0.3"
 EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_BASE_URLS = {
     "opencode-go": "https://opencode.ai/zen/go/v1",
@@ -271,8 +273,17 @@ def _fetch_catalog(url: str) -> dict[str, dict]:
     """Public endpoint, no credentials. ``{id: {efforts, multipliers, output}}``."""
     import httpx
 
-    response = httpx.get(url, headers={"Accept": "application/json"}, timeout=20.0,
-                         follow_redirects=False)
+    response = httpx.get(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": f"{PLUGIN_NAME}/{PLUGIN_VERSION} (+hermes-plugin)",
+        },
+        timeout=20.0,
+        follow_redirects=False,
+    )
+    if 300 <= response.status_code < 400:
+        raise RuntimeError(f"unexpected redirect {response.status_code} for {url} (redirects not followed)")
     response.raise_for_status()
     payload = response.json()
     rows = payload.get("data") if isinstance(payload, dict) else None
@@ -469,8 +480,14 @@ def rewrite_request(request: dict[str, Any], now: datetime, *, context_model: st
 
 # --------------------------------------------------------------------------- snapshot for the Desktop status bar
 
+def _snapshot_path() -> Path:
+    """Per-plugin data root (survives update/remove, follows the active profile)."""
+    from plugins.plugin_storage import plugin_data_dir
+    return plugin_data_dir(PLUGIN_NAME) / "status.json"
+
+
 def _write_snapshot(outcome: dict, *, at: str) -> None:
-    """Small JSON next to the plugin so the public plugin_api.py backend can serve it."""
+    """Small JSON in the plugin-data root so the public plugin_api.py backend can serve it."""
     global _LAST_SNAPSHOT
     reason = outcome["reason"]
     shown = outcome["model"]
@@ -485,7 +502,7 @@ def _write_snapshot(outcome: dict, *, at: str) -> None:
         return
     _LAST_SNAPSHOT = encoded
     try:
-        Path(__file__).with_name("status.json").write_text(encoded, encoding="utf-8")
+        _snapshot_path().write_text(encoded, encoding="utf-8")
     except Exception:
         logger.debug("model-peak-switch: status snapshot write failed", exc_info=True)
 

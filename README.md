@@ -3,8 +3,8 @@
 **English** · [Русский](README.ru.md)
 
 During the provider's peak hours, Hermes' current main model costs more. This plugin sends the
-outgoing request to a cheaper backup model instead — without changing `config.yaml`, `agent.model`
-or the delegate.
+outgoing request to a cheaper backup model instead — without touching the model route in
+`config.yaml`, `agent.model` or the delegate.
 
 Install:
 
@@ -86,11 +86,26 @@ comes from the request context. Set `peak_model` explicitly; old `base_*` keys c
 previously recorded model; the status-bar chip uses the live app model. Switching across providers
 is refused — the HTTP client and credentials belong to one route.
 
+## Disclosure
+
+- **Network:** `GET <base_url>/models` (or an explicit `catalog_url`, or the opencode defaults) —
+  the provider's public model catalog, sent without credentials, only from `/peak check` and
+  `/peak windows`. The `llm_request` hot path never makes a network call; the result is cached in
+  memory and plugin state for six hours.
+- **Reads:** `display.language` and `model.default` from the Hermes config, to follow the UI
+  language and the configured model.
+- **Writes:** `status.json` in `<hermes home>/plugin-data/model-peak-switch/` (the snapshot the
+  desktop chip reads), and the plugin's own `auto_switch` setting on `/peak on|off`. The model
+  route in `config.yaml`, `agent.model` and `delegation.*` are never written.
+- **Desktop:** the optional chip polls `/api/plugins/model-peak-switch/status` every 15 seconds.
+- **Not used:** `.env`, `auth.json` or any credential store, shell commands, background processes,
+  telemetry, self-update.
+
 ## Verify
 
 ```bash
-hermes plugins validate C:/Users/Nick/AppData/Local/hermes/plugins/model-peak-switch
-venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=tests
+hermes plugins validate /path/to/hermes-plugin-model-peak-switch --install-deps
+python -m pytest tests -q -p no:cacheprovider --rootdir=tests
 hermes -z "/peak"
 ```
 

@@ -313,8 +313,56 @@ def test_desktop_backend_serves_snapshot(tmp_path, monkeypatch):
     snapshot = tmp_path / "status.json"
     snapshot.write_text('{"shown": "deepseek-v4.1-flash", "active": "hy4-flash", '
                         '"phase": "peak", "reason": "ok"}', encoding="utf-8")
-    module._SNAPSHOT = snapshot
+    module._snapshot_path = lambda: snapshot
     path, handler = module.router.routes[0]
     import asyncio
     assert path == "/status"
     assert asyncio.run(handler())["active"] == PEAK
+
+
+def test_catalog_fetch_declares_plugin_ua_and_rejects_redirect(monkeypatch):
+    import httpx
+
+    calls = {}
+
+    class Redirect:
+        status_code = 302
+
+        def raise_for_status(self):
+            raise AssertionError("a 3xx must be rejected before raise_for_status")
+
+        def json(self):
+            raise AssertionError("a 3xx body must not be parsed")
+
+    def fake_get(url, **kwargs):
+        calls["url"] = url
+        calls.update(kwargs)
+        return Redirect()
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    try:
+        ps._fetch_catalog("https://example.test/models")
+    except RuntimeError as exc:
+        assert "redirect 302" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError on a redirect")
+
+    assert calls["follow_redirects"] is False
+    assert calls["headers"]["User-Agent"] == f"{ps.PLUGIN_NAME}/{ps.PLUGIN_VERSION} (+hermes-plugin)"
+
+
+def test_snapshot_uses_the_plugin_data_path(tmp_path, monkeypatch):
+    setup()
+    ps._LAST_SNAPSHOT = ""
+    target = tmp_path / "status.json"
+    monkeypatch.setattr(ps, "_snapshot_path", lambda: target)
+    ps._write_snapshot({
+        "reason": "ok", "model": BASE, "active": PEAK, "phase": "peak",
+        "peak": PEAK, "windows": [], "source": "auto", "auto": True,
+    }, at="2026-12-03T00:00:00+00:00")
+    assert '"active": "hy4-flash"' in target.read_text(encoding="utf-8")
+
+
+def test_version_matches_the_manifest():
+    manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+    assert f'version: {ps.PLUGIN_VERSION}' in manifest

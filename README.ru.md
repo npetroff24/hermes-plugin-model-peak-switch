@@ -3,7 +3,8 @@
 [English](README.md) · **Русский**
 
 В пиковые часы текущая основная модель Hermes дороже. Плагин отправляет исходящий запрос на
-более дешёвую запасную модель — не трогая `config.yaml`, `agent.model` и делегата.
+более дешёвую запасную модель — не трогая модельный маршрут в `config.yaml`, `agent.model` и
+делегата.
 
 Установка:
 
@@ -78,11 +79,25 @@ Next switch to deepseek-v4.1-flash at 14:00
 Сразу после `/model`, до первого запроса, `/peak` может показать прежнюю модель; чип берёт модель
 из живого приложения. Смена между провайдерами запрещена: клиент и ключи относятся к одному маршруту.
 
+## Раскрытие
+
+- **Сеть:** `GET <base_url>/models` (или явный `catalog_url`, или фолбэки opencode) — публичный
+  каталог моделей провайдера, без ключей, только из `/peak check` и `/peak windows`. На горячем
+  пути `llm_request` сеть не трогается; результат кэшируется в памяти и состоянии плагина на 6 ч.
+- **Чтение:** `display.language` и `model.default` из конфига Hermes — чтобы следовать языку UI и
+  выбранной модели.
+- **Запись:** `status.json` в `<hermes home>/plugin-data/model-peak-switch/` (снимок для чипа) и
+  собственная настройка `auto_switch` по `/peak on|off`. Модельный маршрут в `config.yaml`,
+  `agent.model` и `delegation.*` не пишутся.
+- **Desktop:** опциональный чип опрашивает `/api/plugins/model-peak-switch/status` раз в 15 с.
+- **Не используется:** `.env`, `auth.json` или другое хранилище ключей, shell-команды, фоновые
+  процессы, телеметрия, self-update.
+
 ## Проверка
 
 ```bash
-hermes plugins validate C:/Users/Nick/AppData/Local/hermes/plugins/model-peak-switch
-venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=tests
+hermes plugins validate /path/to/hermes-plugin-model-peak-switch --install-deps
+python -m pytest tests -q -p no:cacheprovider --rootdir=tests
 hermes -z "/peak"
 ```
 
