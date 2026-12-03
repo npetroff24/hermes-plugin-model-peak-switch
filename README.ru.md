@@ -2,102 +2,85 @@
 
 [English](README.md) · **Русский**
 
-Держит **основную модель** Hermes на дешёвом слоте в пиковые окна провайдера. В окна с
-множителем `> 1` (`cost.multipliers` в `<base_url>/models`) запрос уходит на пиковый слот, вне
-окон — на базовый.
-
-Механика — middleware `llm_request`: плагин **не пишет в `config.yaml`** и не трогает агента,
-он подменяет `model` (и уровень размышлений, и `max_tokens` под лимит целевой модели) в уже
-собранном запросе. Делегат (`delegation.*`), MoA и вспомогательные вызовы не затрагиваются.
+В пиковые часы текущая основная модель Hermes дороже. Плагин отправляет исходящий запрос на
+более дешёвую запасную модель — не трогая `config.yaml`, `agent.model` и делегата.
 
 Установка:
 
 ```bash
 hermes plugins install npetroff24/hermes-plugin-model-peak-switch
+hermes config set plugins.entries.model-peak-switch.settings.peak_model <id модели>
 ```
 
-## Про другие модели и delegates — читай до настройки
+Второе поле обязательно: безопасной запасной модели по умолчанию не существует.
 
-Панель внизу Hermes всегда показывает **сконфигурированную** модель (например,
-`deepseek-v4.1-flash`) — это `agent.model`, и плагин намеренно его не меняет. Меняется только
-модель в исходящем запросе, поэтому панель — не индикатор переключения. Доказательство в логе
-(не чаще раза в 10 минут):
+## Как работает
+
+Единственный механизм — middleware `llm_request`. Он берёт `model`, `provider`, `base_url`,
+`platform`, `session_id` из контекста запроса, поэтому следует за моделью, которую Hermes
+реально использует — включая `/model` в чате и фолбэк. Когда у этой модели в публичном каталоге
+`<base_url>/models` есть `cost.multipliers` с `factor > 1`, в исходящем запросе меняются `model`
+(и уровень размышлений, и `max_tokens`) на `peak_model`. Вне окон запрос идёт на ту модель,
+которую выбрал Hermes.
+
+Делегат отсекается по `platform == "subagent"`, а не по имени модели: он может наследовать id
+родителя. Нижняя панель показывает сконфигурированную модель — плагин её не меняет. Реальная
+модель запроса видна в `/peak`, в чипе статусбара и в логе.
+
+Окна берутся из публичного каталога, кэш 6 часов в памяти и в state плагина. На горячем пути
+сети нет; `/peak check` и `/peak windows` обновляют кэш. Пустой кэш или исчезновение `peak_model`
+у провайдера → перезаписи нет.
+
+## Статусы
 
 ```
-model-peak-switch: outgoing request deepseek-v4.1-flash -> opencode-go/hy4-flash
-(phase=peak, effort=high; config/UI model stays deepseek-v4.1-flash)
+Status: deepseek-v4.1-flash has no peak hours — plugin idle
+Status: deepseek-v4.1-flash has peak hours; set peak_model to switch
+Status: peak model hy4-flash not found at provider — no switching
+Status: peak, Hermes shows deepseek-v4.1-flash, requests go to hy4-flash
+Next switch to deepseek-v4.1-flash at 14:00
 ```
 
-`/peak` показывает фазу и следующее переключение, `/peak check` — проверку слотов по каталогу.
-
-Если ты сам поменял основную модель:
-
-1. Задай `base_model` (и `base_provider`) новую основную — иначе плагин следит за старой и
-   для твоей новой модели **ничего не делает**.
-2. `windows_source: auto` требует `cost.multipliers > 1` у **этой** модели. У большинства моделей
-   их нет — тогда окон нет и переключений нет. Нужно расписание — `windows_source: manual` +
-   `manual_windows`.
-3. `peak_provider` должен быть тот же маршрут, что `base_provider` — смена между провайдерами
-   запрещена.
-
-Делегат не трогается: middleware смотрит модель **вызывающего агента** и пропускает всех, кто не
-`base_model`. Держи делегата на другом id модели: если поставить ту же модель, что и `base_model`,
-публичный контекст middleware не отличает делегата от основного агента.
-
-## Ограничение, которое надо знать
-
-Смена возможна только **внутри одного провайдера и эндпоинта**: клиент, ключ и base_url
-принадлежат сконфигурированной модели, второй провайдер плагин открыть не может. Если в конфиге
-стоит третья модель (не из слотов), плагин её не трогает.
+`/peak all` — слоты, каталог, окна, последнее переключение. `/peak check` — проверка моделей,
+уровней и лимитов. `/peak windows` — обновление каталога. `/peak on|off` — выключить/включить.
 
 ## Настройки
 
 | ключ | по умолчанию | смысл |
 |---|---|---|
-| `peak_provider` / `peak_model` / `peak_effort` | `opencode-go` / `hy4-flash` / `high` | слот, который работает в пик |
-| `base_provider` / `base_model` / `base_effort` | `opencode-go` / `deepseek-v4.1-flash` / пусто | слот вне пика; его `/models` даёт окна |
+| `peak_model` | **обязательно** | запасная модель на том же маршруте |
+| `peak_effort` | `high` | уровень размышлений запасной модели |
 | `auto_switch` | `true` | автопереключение |
-| `windows_source` | `auto` | `auto` — из `cost.multipliers`, `manual` — строка ниже |
+| `windows_source` | `auto` | `auto` = `cost.multipliers`, `manual` = строка ниже |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
-| `catalog_url` | `""` | переопределить URL каталога моделей |
-| `language` | `auto` | `auto` — как `display.language` в Hermes; `en` / `ru` — жёстко для этого плагина |
+| `catalog_url` | `""` | явный URL; иначе `<base_url>/models` из контекста |
+| `language` | `auto` | `auto` → `display.language` Hermes; `en`/`ru` принудительно |
 
-Язык: по умолчанию английский и следует языку интерфейса Hermes — поставь `display.language: ru`
-(или поле `language`), и вывод `/peak`, названия окон и справка станут русскими. Подписи полей
-в настройках плагина — английские.
+## Статусбар Desktop
 
-Уровни размышлений — те же 8, что у `/reasoning` (`none…ultra`). Уровень клампится
-`agent.reasoning_effort.clamp_effort()` под то, что модель принимает: сначала ближайший более
-слабый; если слабее нет ничего кроме `none` (у `hy4-flash` набор `none|high`) — единственный
-доступный. Пустой `base_effort` = «не трогать», запрос идёт с тем уровнем, который собрал Hermes.
+В пакете есть desktop-часть (`desktop/plugin.js`) и backend-маршрут
+(`dashboard/plugin_api.py` + `manifest.json`). Hermes копирует desktop-часть в
+`desktop-plugins/model-peak-switch/`; чип внизу окна показывает реальную модель запроса и
+причину idle. Он читает `host.state.model` и опрашивает `/api/plugins/model-peak-switch/status`
+раз в 15 с. В терминале чипа нет — там индикаторы `/peak` и лог.
 
-## Команды
+## Обновление 2.x → 3.0
 
-```
-/peak            статус в две строки: фаза + следующее переключение
-/peak all        слоты, окна, каталог, последнее переключение
-/peak check      проверка слотов по каталогу: модели, уровни, лимиты, маршрут
-/peak windows    свежие окна из /models
-/peak on|off     автопереключение
-```
+`base_provider`, `base_model`, `base_effort`, `peak_provider` удалены: основная модель берётся из
+контекста. Задай `peak_model`, старые ключи `base_*` можно удалить из настроек, затем `/peak check`.
 
-## Данные и сеть
+## Ограничения
 
-- Один HTTP GET на `<catalog_url или base_url провайдера>/models` (для opencode-go это
-  `https://opencode.ai/zen/go/v1/models`), кэш 6 часов в памяти и в
-  `<hermes home>/plugin-data/<id>/state.json`. **Креденшелы не читаются и не отправляются** —
-  эндпоинт публичный; `Authorization` не ставится.
-- Состояние: только последнее переключение и кэш каталога.
-- Ничего не пишется за пределы `<hermes home>/plugin-data/<id>/`.
+`required: true` только предупреждает и не блокирует установку (публичного `on_install` нет).
+Сразу после `/model`, до первого запроса, `/peak` может показать прежнюю модель; чип берёт модель
+из живого приложения. Смена между провайдерами запрещена: клиент и ключи относятся к одному маршруту.
 
-## Тесты
+## Проверка
 
-```
-hermes-agent/venv/Scripts/python.exe -m pytest tests -q --rootdir=tests
+```bash
+hermes plugins validate C:/Users/Nick/AppData/Local/hermes/plugins/model-peak-switch
+venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=tests
+hermes -z "/peak"
 ```
 
-`tests/test_peak_windows.py` — математика окон (границы, выходные, пятница→понедельник,
-ручной формат, json-roundtrip). `tests/test_switch.py` — переписывание запроса: модель,
-уровень (обе проводные формы: `extra_body.reasoning.effort` и `reasoning_effort`), клампинг
-`max_tokens`, отсутствие перезаписи чужой модели/чужого провайдера, выключенный авторежим,
-контракт middleware-ответа.
+MIT · https://github.com/npetroff24/hermes-plugin-model-peak-switch

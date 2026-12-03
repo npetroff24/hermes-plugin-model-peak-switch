@@ -2,9 +2,9 @@
 
 **English** · [Русский](README.ru.md)
 
-Keeps the Hermes **main model** on a cheaper slot while the provider is charging peak
-multipliers. When the base model's catalog entry has `cost.multipliers` with a factor `> 1`, the
-outgoing request goes to the peak slot; outside those windows it goes back to the base slot.
+During the provider's peak hours, Hermes' current main model costs more. This plugin sends the
+outgoing request to a cheaper backup model instead — without changing `config.yaml`, `agent.model`
+or the delegate.
 
 Install:
 
@@ -12,103 +12,84 @@ Install:
 hermes plugins install npetroff24/hermes-plugin-model-peak-switch
 ```
 
+Then set the backup model (required, no default):
+
+```bash
+hermes config set plugins.entries.model-peak-switch.settings.peak_model <model-id>
+```
+
 ## How it works
 
-A single `llm_request` middleware rewrites the **already-built request** — `model`, the reasoning
-level, and `max_tokens` clamped to the target model's output limit. It **never writes
-`config.yaml`** and never touches the agent, the delegate (`delegation.*`), MoA or auxiliary
-calls. Nothing else in the payload changes, and the dict Hermes built is not mutated.
+The `llm_request` middleware is the only mechanism. It reads `model`, `provider`, `base_url`,
+`platform` and `session_id` from the request context, so it follows whatever model Hermes is
+actually using — including `/model` in chat and fallback switching. When that model has
+`cost.multipliers` with `factor > 1` in the provider's public `<base_url>/models` catalog, the
+outgoing `model` (plus reasoning level and `max_tokens`) is changed to `peak_model`. Outside the
+windows the request stays on the model Hermes chose.
 
-Peak windows are not hardcoded: they are read from the provider's own model catalog
-(`cost.multipliers`, e.g. `mon..fri 01:00–04:00 & 06:00–10:00 UTC, factor 2`), cached for six
-hours. A manual window string is available as an override.
+Delegates are skipped by `platform == "subagent"`, not by comparing model names: a delegate may
+inherit the parent's model id. The config/UI bar still shows the configured model — the plugin
+does not rewrite it; the real outgoing model is shown in `/peak`, in the status-bar chip and in
+the agent log.
 
-## Read this before using other models
+Peak windows come from the public catalog, cached in memory and plugin state for six hours. The
+request path never fetches over the network; `/peak check` and `/peak windows` refresh it. If the
+cache is empty or `peak_model` is no longer listed by the provider, no rewrite happens.
 
-The bar at the bottom of Hermes always shows the **configured** model (e.g. `deepseek-v4.1-flash`)
-— that is `agent.model`, and this plugin deliberately does not change it. Only the model in the
-outgoing request changes, so the UI is not a live indicator. Proof is in the agent log (once per
-10 minutes):
+## Statuses
 
 ```
-model-peak-switch: outgoing request deepseek-v4.1-flash -> opencode-go/hy4-flash
-(phase=peak, effort=high; config/UI model stays deepseek-v4.1-flash)
+Status: deepseek-v4.1-flash has no peak hours — plugin idle
+Status: deepseek-v4.1-flash has peak hours; set peak_model to switch
+Status: peak model hy4-flash not found at provider — no switching
+Status: peak, Hermes shows deepseek-v4.1-flash, requests go to hy4-flash
+Next switch to deepseek-v4.1-flash at 14:00
 ```
 
-`/peak` shows the phase and the next switch; `/peak check` validates both slots against the
-catalog.
-
-If you change the main model yourself:
-
-1. Set `base_model` (and `base_provider`) to the new main model, otherwise the plugin keeps
-   watching the old one and **does nothing** for your new model.
-2. `windows_source: auto` needs `cost.multipliers > 1` on **that** model. Most models have none —
-   then there are no windows and nothing switches. Use `windows_source: manual` +
-   `manual_windows` if you still want a schedule.
-3. `peak_provider` must be the same route as `base_provider` — a cross-provider switch is refused.
-
-The delegate is never rewritten: the middleware checks the model of the *calling agent* and skips
-anything that is not `base_model`. Keep the delegate on a distinct model id — if you set it to the
-same id as `base_model`, Hermes' public middleware context cannot tell the two agents apart.
-
-## Known constraint
-
-Switching works only **inside one provider and one endpoint**: the HTTP client, credential and
-base_url belong to the configured model, so a plugin cannot open a second provider route. If the
-configured model is neither slot (the user picked a third model), the plugin leaves it alone.
+`/peak all` adds slots, catalog URL, windows, last switch. `/peak check` validates both model ids,
+reasoning levels and output limits. `/peak windows` refreshes the catalog. `/peak on|off` toggles
+automatic switching.
 
 ## Settings
 
 | key | default | meaning |
 |---|---|---|
-| `peak_provider` / `peak_model` / `peak_effort` | `opencode-go` / `hy4-flash` / `high` | the slot that serves peak windows |
-| `base_provider` / `base_model` / `base_effort` | `opencode-go` / `deepseek-v4.1-flash` / empty | the slot outside them; its catalog entry supplies the windows |
-| `auto_switch` | `true` | automatic switching on/off |
+| `peak_model` | **required** | backup model on the same provider route |
+| `peak_effort` | `high` | reasoning level for the backup model (clamped to supported levels) |
+| `auto_switch` | `true` | automatic switching |
 | `windows_source` | `auto` | `auto` = `cost.multipliers`, `manual` = the string below |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
-| `catalog_url` | `""` | override the catalog URL (defaults to the provider's `<base_url>/models`) |
-| `language` | `auto` | `auto` follows Hermes' `display.language`; `en` / `ru` force this plugin's output |
+| `catalog_url` | `""` | explicit catalog URL; otherwise `<context base_url>/models` |
+| `language` | `auto` | `auto` follows Hermes `display.language`; `en`/`ru` force |
 
-Language: the plugin speaks English by default and follows your Hermes UI language — set
-`display.language: ru` (or the `language` setting) and `/peak` output, window labels and the help
-text switch to Russian. Settings labels in the plug-in hub are English.
+## Desktop status bar
 
-Reasoning levels are the eight `/reasoning` levels (`none … ultra`). A level is clamped with
-Hermes' own `agent.reasoning_effort.clamp_effort()`: nearest weaker level first, and when nothing
-weaker exists except `none` (hy4-flash accepts `none|high`), the only available one. An empty
-`base_effort` means "don't touch" — the request keeps the level Hermes built.
+The package ships a desktop half (`desktop/plugin.js`) and a backend route
+(`dashboard/plugin_api.py` + `manifest.json`). Hermes copies the desktop half into
+`desktop-plugins/model-peak-switch/`; a small chip in the bottom bar shows the real request model
+and the idle reason. It reads `host.state.model` and polls `/api/plugins/model-peak-switch/status`
+every 15 s. The chip is not available in the terminal CLI — there `/peak` and the log are the
+indicators.
 
-## Commands
+## Upgrading from 2.x → 3.0
 
-```
-/peak            two-line status: current phase + next switch
-/peak all        slots, windows, catalog, last switch
-/peak check      validate slots against the catalog: models, levels, limits, route
-/peak windows    refresh windows from /models
-/peak on|off     toggle automatic switching
-```
+`base_provider`, `base_model`, `base_effort` and `peak_provider` are gone — the main model now
+comes from the request context. Set `peak_model` explicitly; old `base_*` keys can be deleted from
+`plugins.entries.model-peak-switch.settings`. Run `/peak check` after upgrading.
 
-## Data and network
+## Limits
 
-- One unauthenticated HTTP GET to `<catalog_url or provider base_url>/models` (for opencode-go:
-  `https://opencode.ai/zen/go/v1/models`), cached 6 hours in memory and in
-  `<hermes home>/plugin-data/<id>/state.json`. **No credentials are read or sent** — the endpoint
-  is public and no `Authorization` header is set.
-- State kept: the last switch and the catalog cache. Nothing is written outside
-  `<hermes home>/plugin-data/<id>/`.
-- No subprocesses, no telemetry, no self-updating code.
+`config_schema.required` only warns, it does not block installation (there is no public
+`on_install` hook). Immediately after `/model`, before the first request, `/peak` may show the
+previously recorded model; the status-bar chip uses the live app model. Switching across providers
+is refused — the HTTP client and credentials belong to one route.
 
-## Tests
+## Verify
 
 ```bash
-hermes-agent/venv/Scripts/python.exe -m pytest tests -q --rootdir=tests
+hermes plugins validate C:/Users/Nick/AppData/Local/hermes/plugins/model-peak-switch
+venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=tests
+hermes -z "/peak"
 ```
 
-`tests/test_peak_windows.py` — window math: half-open boundaries, weekends, Friday→Monday,
-manual format, JSON round-trip. `tests/test_switch.py` — request rewriting: model, reasoning in
-both wire shapes (`extra_body.reasoning.effort` and `reasoning_effort`), `max_tokens` clamping,
-no rewrite of an unrelated model or provider, disabled auto mode, the middleware return contract.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT · https://github.com/npetroff24/hermes-plugin-model-peak-switch

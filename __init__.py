@@ -1,7 +1,9 @@
-"""model-peak-switch — держит основную модель на дешёвом слоте в пиковые окна провайдера.
+"""model-peak-switch v3 — follow the model Hermes actually uses.
 
-Middleware ``llm_request`` подменяет ``model`` в исходящем запросе. Ничего не пишется в
-``config.yaml``, агент и делегат не трогаются.
+The ``llm_request`` middleware sends the outgoing request to the configured backup model during
+that model's peak windows. The source of truth is the request context, not plugin settings;
+delegates are skipped. Nothing is written to ``config.yaml``; ``agent.model`` and ``delegation.*``
+are never touched.
 """
 
 from __future__ import annotations

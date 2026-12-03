@@ -1,6 +1,6 @@
 name: model-peak-switch
-version: 2.1.2
-description: "Keeps the Hermes main model on a cheaper slot during provider peak windows: an llm_request middleware rewrites model, reasoning level and max_tokens in the outgoing request. config.yaml, the agent and the delegate are untouched — the UI keeps showing the configured model, so verify rewrites in the agent log. Windows come from the public /models catalog (cost.multipliers > 1) or from manual settings; set base_model to your actual main model and keep both slots on one provider route. UI language follows Hermes' display.language (English default, Russian available)."
+version: 3.0.0
+description: "Follows the model Hermes actually uses: the llm_request context supplies model/provider/base_url, so /model in chat and fallback are handled automatically. During that model's peak windows (cost.multipliers > 1 from the provider's public /models catalog) the outgoing request goes to the required peak_model; outside them it stays on the chosen model. Delegates (platform=subagent) are skipped, config.yaml and delegation.* are never written. Peak model is validated against the cached catalog; no network on the request hot path. /peak reports five honest states, and an optional desktop status-bar chip shows the real request model. UI language follows Hermes (English default, Russian available)."
 author: "npetroff24"
 kind: standalone
 provides_middleware: ["llm_request"]
@@ -9,43 +9,17 @@ license: MIT
 homepage: https://github.com/npetroff24/hermes-plugin-model-peak-switch
 python_dependencies: ["httpx>=0.27,<1"]
 config_schema:
-  language:
-    type: str
-    default: auto
-    choices: [auto, en, ru]
-    label: "UI language"
-    description: "auto follows Hermes' display.language. en / ru force this plugin's own output (settings labels are English)."
-  peak_provider:
-    type: str
-    default: opencode-go
-    label: "Peak slot — provider"
-    description: "Must match the base slot's provider: the plugin only changes the model inside one route."
   peak_model:
     type: str
-    default: hy4-flash
+    required: true
     label: "Peak slot — model"
-    description: "The cheaper model that serves peak windows."
+    description: "Required. The backup model for peak windows, on the same provider route. No default: there is no universally safe backup. /peak tells you to set it if missing."
   peak_effort:
     type: str
     default: high
     choices: [none, minimal, low, medium, high, xhigh, max, ultra]
     label: "Peak slot — reasoning level"
-    description: "The /reasoning levels. An unsupported level is clamped to the nearest weaker one; when nothing weaker exists except none, to the only available one."
-  base_provider:
-    type: str
-    default: opencode-go
-    label: "Base slot (off-peak) — provider"
-    description: "Provider of the model that has peak windows; its /models catalog supplies them."
-  base_model:
-    type: str
-    default: deepseek-v4.1-flash
-    label: "Base slot (off-peak) — model"
-  base_effort:
-    type: str
-    default: ""
-    choices: ["", none, minimal, low, medium, high, xhigh, max, ultra]
-    label: "Base slot — reasoning level"
-    description: "Empty = don't touch: the base slot keeps the level Hermes already built into the request."
+    description: "The /reasoning levels. Unsupported levels are clamped to the nearest weaker one."
   auto_switch:
     type: bool
     default: true
@@ -55,7 +29,7 @@ config_schema:
     default: auto
     choices: [auto, manual]
     label: "Peak window source"
-    description: "auto = the provider's cost.multipliers; manual = the manual_windows string."
+    description: "auto = the current model's cost.multipliers; manual = the manual_windows string."
   manual_windows:
     type: str
     default: ""
@@ -65,4 +39,10 @@ config_schema:
     type: str
     default: ""
     label: "Model catalog URL"
-    description: "Empty = <provider base_url>/models for opencode-go / opencode-zen. Set your own URL for other providers."
+    description: "Empty = <context base_url>/models, then a default for opencode-go / opencode-zen."
+  language:
+    type: str
+    default: auto
+    choices: [auto, en, ru]
+    label: "UI language"
+    description: "auto follows Hermes' display.language; en / ru force this plugin's output."

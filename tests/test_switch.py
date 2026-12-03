@@ -1,6 +1,6 @@
-"""Tests for the request-rewrite layer (model + reasoning + max_tokens), no network.
+"""v3 tests: context-driven model, delegates, fail-closed catalog, five statuses, i18n.
 
-Run:  venv/Scripts/python.exe -m pytest tests -q --rootdir=tests
+Run:  venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=tests
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
+HERMES = PLUGIN_DIR.parent.parent / "hermes-agent"
+sys.path.insert(0, str(HERMES))
 SPEC = importlib.util.spec_from_file_location(
     "mps_test_pkg", PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
 _pkg = importlib.util.module_from_spec(SPEC)
@@ -23,20 +25,25 @@ pw = sys.modules["mps_test_pkg.peak_windows"]
 
 BASE = "deepseek-v4.1-flash"
 PEAK = "hy4-flash"
+OTHER = "muse-spark-1.3-contributor"
 PROVIDER = "opencode-go"
+BASE_URL = "https://opencode.ai/zen/go/v1"
+CATALOG_URL = BASE_URL + "/models"
 
 CATALOG = {
     BASE: {"efforts": ["low", "high", "max"], "output": 384000,
-           "multipliers": [{
-               "when": {"utc_days": {"in": ["mon", "tue", "wed", "thu", "fri"]},
-                        "any": [{"all": [{"utc_hours": {"gte": "01:00"}}, {"utc_hours": {"lt": "04:00"}}]},
-                                {"all": [{"utc_hours": {"gte": "06:00"}}, {"utc_hours": {"lt": "10:00"}}]}]},
+           "multipliers": [{"when": {
+               "utc_days": {"in": ["mon", "tue", "wed", "thu", "fri"]},
+               "any": [{"all": [{"utc_hours": {"gte": "01:00"}}, {"utc_hours": {"lt": "04:00"}}]},
+                       {"all": [{"utc_hours": {"gte": "06:00"}}, {"utc_hours": {"lt": "10:00"}}]}]},
                "factor": 2}]},
     PEAK: {"efforts": ["none", "high"], "output": 65536, "multipliers": []},
+    OTHER: {"efforts": ["minimal", "low", "medium", "high", "xhigh"],
+            "output": 128000, "multipliers": []},
 }
 
 
-class StubState:
+class State:
     def __init__(self):
         self.data = {}
 
@@ -47,10 +54,10 @@ class StubState:
         self.data[key] = value
 
 
-class StubCtx:
-    def __init__(self, settings=None):
-        self.settings = dict(settings or {})
-        self.state = StubState()
+class Ctx:
+    def __init__(self, settings):
+        self.settings = settings
+        self.state = State()
 
     def get_config(self, key, default=None):
         return self.settings.get(key, default)
@@ -61,119 +68,218 @@ class StubCtx:
 
 def setup(**overrides):
     settings = {
-        "peak_provider": PROVIDER, "peak_model": PEAK, "peak_effort": "high",
-        "base_provider": PROVIDER, "base_model": BASE, "base_effort": "",
-        "windows_source": "auto", "auto_switch": True,
+        "peak_model": PEAK, "peak_effort": "high", "auto_switch": True,
+        "windows_source": "auto", "manual_windows": "", "catalog_url": "",
+        "language": "en", **overrides,
     }
-    settings.update(overrides)
-    ctx = StubCtx(settings)
+    ctx = Ctx(settings)
     ps.init(ctx)
+    stamp = time.time()
+    ctx.state.set(ps._STATE_CATALOG, {"fetched_at": stamp, "url": CATALOG_URL, "models": CATALOG})
+    ps._CATALOG_MEMO = (stamp, CATALOG_URL, CATALOG)
+    ps._LAST.update({"model": BASE, "provider": PROVIDER, "base_url": BASE_URL})
     ps._WARNED.clear()
-    ps._CATALOG_MEMO = (time.time(), ps._catalog_url(), CATALOG)  # no network
-    ctx.state.data.pop(ps._STATE_APPLIED, None)
+    ps._LAST_SNAPSHOT = ""
     return ctx
 
 
-def tue_peak() -> datetime:
-    return datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)  # Tuesday 02:00 UTC = peak
+def tue_peak():
+    return datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
 
 
-def tue_off_peak() -> datetime:
-    return datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+def tue_off_peak():
+    return datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)
 
 
-def body(model=BASE, effort="medium", max_tokens=90000):
+def body(model=BASE):
     return {"model": model, "messages": [{"role": "user", "content": "hi"}],
-            "extra_body": {"reasoning": {"enabled": True, "effort": effort}},
-            "max_tokens": max_tokens}
+            "max_tokens": 90000, "reasoning_effort": "medium"}
 
 
-def test_peak_rewrites_model_effort_and_max_tokens():
+def rewrite(request=None, now=None, **kwargs):
+    return ps.rewrite_request(request if request is not None else body(), now or tue_peak(),
+                              context_model=BASE, provider=PROVIDER, base_url=BASE_URL, **kwargs)
+
+
+# --------------------------------------------------------------------------- window parsing
+
+def test_windows_from_catalog_and_is_peak():
     setup()
-    out = ps.rewrite_request(body(), tue_peak(), provider=PROVIDER)
+    windows, source = ps.peak_windows(BASE, BASE_URL, PROVIDER)
+    assert source == "auto" and len(windows) == 2
+    assert pw.is_peak(tue_peak(), windows) is True
+    assert pw.is_peak(tue_off_peak(), windows) is False
+
+
+def test_manual_windows_offline():
+    setup(windows_source="manual", manual_windows="mon-fri 01:00-04:00,06:00-10:00 x2")
+    ps._CATALOG_MEMO = (0.0, "", {})
+    windows, source = ps.peak_windows(BASE, BASE_URL, PROVIDER)
+    assert source == "manual" and len(windows) == 2
+    assert pw.is_peak(tue_peak(), windows) is True
+
+
+def test_describe_is_localized():
+    windows = pw.parse_multipliers(CATALOG[BASE]["multipliers"])
+    assert pw.describe(windows, "en")[0] == "Mon-Fri 01:00–04:00 UTC ×2"
+    assert pw.describe(windows, "ru")[0] == "Пн-Пт 01:00–04:00 UTC ×2"
+    assert pw.days_label(None) == "every day"
+
+
+# --------------------------------------------------------------------------- rewrite rules
+
+def test_peak_rewrites_and_off_peak_does_not():
+    setup()
+    out = rewrite()
     assert out is not None
     new, target = out
     assert new["model"] == PEAK
-    assert target["phase"] == "peak"
-    assert new["extra_body"]["reasoning"]["effort"] == "high"      # clamped for hy4 (none|high)
-    assert new["extra_body"]["reasoning"]["enabled"] is True
-    assert new["max_tokens"] == 65536                              # hy4 output limit
-    assert new["messages"] == body()["messages"]                    # payload untouched otherwise
-    assert body()["model"] == BASE                                  # input dict not mutated
+    assert new["max_tokens"] == 65536
+    assert new["reasoning_effort"] == "high"
+    assert target["base"] == BASE
+    assert rewrite(now=tue_off_peak()) is None
 
 
-def test_off_peak_rewrites_back_without_touching_effort():
+def test_delegate_platform_is_never_rewritten():
     setup()
-    out = ps.rewrite_request(body(model=PEAK), tue_off_peak(), provider=PROVIDER)
-    assert out is not None
-    new, target = out
-    assert new["model"] == BASE
-    assert target["phase"] == "base"
-    # base_effort is empty -> the effort Hermes built stays as-is
-    assert new["extra_body"]["reasoning"]["effort"] == "medium"
-    assert new["max_tokens"] == 90000
+    assert rewrite() is not None
+    assert rewrite(platform="subagent") is None
+    # Even with the very same model id, a subagent is left alone.
+    assert ps.on_llm_request(request=body(), model=BASE, provider=PROVIDER,
+                             base_url=BASE_URL, platform="subagent", session_id="child") is None
 
 
-def test_no_rewrite_when_already_on_target_model():
+def test_unknown_request_model_is_untouched():
     setup()
-    assert ps.rewrite_request(body(model=BASE), tue_off_peak(), provider=PROVIDER) is None
-    assert ps.rewrite_request(body(model=PEAK), tue_peak(), provider=PROVIDER) is None
+    request = body(OTHER)
+    assert ps.rewrite_request(request, tue_peak(), context_model=BASE,
+                              base_url=BASE_URL, provider=PROVIDER) is None
 
 
-def test_third_model_is_never_overwritten():
+def test_no_multipliers_means_no_rewrite():
     setup()
-    assert ps.rewrite_request(body(model="mimo-v2.6-flash"), tue_peak(), provider=PROVIDER) is None
+    ps._remember("s-other", OTHER, PROVIDER, BASE_URL)
+    out = ps.rewrite_request(body(OTHER), tue_peak(), context_model=OTHER,
+                             base_url=BASE_URL, provider=PROVIDER)
+    assert out is None
+    assert "no peak hours" in ps.status_text("s-other")
 
 
-def test_other_provider_is_not_switched():
+def test_missing_peak_model_is_fail_closed():
+    setup(peak_model="")
+    assert rewrite() is None
+    assert "set peak_model" in ps.status_text()
+    ctx = setup(peak_model=" retired-model ")
+    assert rewrite() is None
+    assert "not found at provider" in ps.status_text()
+    assert ctx.state.data.get(ps._STATE_APPLIED) is None
+
+
+def test_manual_windows_work_without_multipliers():
+    setup(windows_source="manual", manual_windows="00:00-23:59 x2")
+    out = ps.rewrite_request(body(OTHER), tue_peak(), context_model=OTHER,
+                             base_url=BASE_URL, provider=PROVIDER)
+    assert out is not None and out[0]["model"] == PEAK
+
+
+def test_hot_path_never_calls_network(monkeypatch):
     setup()
-    assert ps.rewrite_request(body(), tue_peak(), provider="some-other-provider") is None
+
+    def blow(*args, **kwargs):
+        raise AssertionError("network on the request hot path")
+
+    monkeypatch.setattr("httpx.get", blow)
+    assert rewrite() is not None
+    shutil_catalog = ps._catalog(force=False)
+    assert shutil_catalog == CATALOG
 
 
-def test_auto_off_disables_rewrite():
-    setup(auto_switch=False)
-    assert ps.rewrite_request(body(), tue_peak(), provider=PROVIDER) is None
-    # /peak off wins over the setting
-    setup(auto_switch=True)
-    ps._state_set(ps._STATE_AUTO, False)
-    assert ps.rewrite_request(body(), tue_peak(), provider=PROVIDER) is None
-
-
-def test_top_level_reasoning_effort_shape_is_rewritten():
+def test_catalog_url_chain():
     setup()
-    request = {"model": BASE, "reasoning_effort": "medium", "messages": []}
-    out = ps.rewrite_request(request, tue_peak(), provider=PROVIDER)
-    assert out is not None and out[0]["reasoning_effort"] == "high"
+    assert ps._catalog_url("https://x/v1", "other") == "https://x/v1/models"
+    ps._LAST.update({"base_url": BASE_URL, "provider": PROVIDER})
+    assert ps._catalog_url() == CATALOG_URL
+    setup(catalog_url="https://custom/models")
+    assert ps._catalog_url() == "https://custom/models"
 
 
 def test_no_reasoning_field_is_invented():
     setup()
     request = {"model": BASE, "messages": []}
-    out = ps.rewrite_request(request, tue_peak(), provider=PROVIDER)
-    assert out is not None
-    assert "reasoning_effort" not in out[0]
-    assert "extra_body" not in out[0]
+    out = ps.rewrite_request(request, tue_peak(), context_model=BASE,
+                             base_url=BASE_URL, provider=PROVIDER)
+    assert "reasoning_effort" not in out[0] and "extra_body" not in out[0]
 
 
-def test_manual_windows_offline():
-    setup(windows_source="manual", manual_windows="mon-fri 01:00-04:00,06:00-10:00 x2")
-    ps._CATALOG_MEMO = (0.0, "", {})  # force manual path, no catalog needed
-    windows, source = ps.peak_windows()
-    assert source == "manual"
-    assert len(windows) == 2
-    assert ps.pw.is_peak(tue_peak(), windows) is True
-    assert ps.pw.is_peak(tue_off_peak(), windows) is False
+def test_reasoning_in_extra_body_is_updated():
+    setup()
+    request = body()
+    request["extra_body"] = {"reasoning": {"effort": "low", "enabled": True}}
+    out = rewrite(request)
+    assert out[0]["extra_body"]["reasoning"] == {"effort": "high", "enabled": True}
 
 
-def test_middleware_returns_contract_payload_and_records_state():
-    # Manual windows covering the whole day: the middleware reads the real clock, so pin the phase.
-    ctx = setup(windows_source="manual", manual_windows="00:00-23:59 x2")
-    result = ps.on_llm_request(request=body(), provider=PROVIDER)
-    assert isinstance(result, dict) and "request" in result
+# --------------------------------------------------------------------------- status and commands
+
+def test_status_states_are_honest():
+    setup()
+    text = ps.status_text()
+    assert text.startswith("Status: peak, Hermes shows deepseek-v4.1-flash")
+    assert "requests go to hy4-flash" in text
+    assert "Next switch to deepseek-v4.1-flash" in text
+    setup()
+    ps._remember("s-other", OTHER, PROVIDER, BASE_URL)
+    assert "no peak hours" in ps.status_text("s-other")
+    setup(peak_model="")
+    assert "set peak_model" in ps.status_text()
+
+
+def test_status_full_and_check():
+    setup()
+    full = ps.status_full_text()
+    assert "deepseek-v4.1-flash" in full and "hy4-flash" in full
+    assert "Mon-Fri 01:00–04:00 UTC ×2" in full
+    check = ps.check_text()
+    assert "result: ready" in check and "hy4-flash" in check
+
+
+def test_session_model_is_used_for_status():
+    setup()
+    ps.on_llm_request(request=body(), model=OTHER, provider=PROVIDER,
+                      base_url=BASE_URL, platform="main", session_id="s-1")
+    assert "muse-spark-1.3-contributor has no peak hours" in ps.status_text("s-1")
+
+
+def test_language_follows_hermes_and_can_be_forced(monkeypatch):
+    setup(language="auto")
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru-RU")
+    assert ps.status_text().startswith("Статус:")
+    setup(language="en")
+    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru")
+    assert ps.status_text().startswith("Status:")
+    setup(language="ru")
+    assert "/peak — короткий статус" in ps.handle_command("help")
+
+
+def test_on_off():
+    ctx = setup()
+    assert ps.handle_command("off").startswith("auto switch off")
+    assert rewrite() is None
+    assert ps.handle_command("on").startswith("auto switch on")
+    assert rewrite() is not None
+    assert ctx.settings["auto_switch"] is True
+
+
+def test_middleware_contract_via_registered_handler():
+    setup()
+    result = ps.on_llm_request(body(), model=BASE, provider=PROVIDER,
+                               base_url=BASE_URL, platform="main", session_id="s-real")
+    assert isinstance(result, dict) and isinstance(result.get("request"), dict)
     assert result["request"]["model"] == PEAK
-    assert result["reason"].startswith("peak-switch:")
-    applied = ctx.state.data.get(ps._STATE_APPLIED)
-    assert applied and applied["model"] == PEAK
+    assert result["reason"].startswith("peak-switch:") and result["name"] == "model-peak-switch"
+    child = ps.on_llm_request(body(), model=BASE, provider=PROVIDER,
+                              base_url=BASE_URL, platform="subagent", session_id="s-child")
+    assert child is None
 
 
 def test_middleware_never_raises_on_garbage():
@@ -183,57 +289,32 @@ def test_middleware_never_raises_on_garbage():
     assert ps.on_llm_request(request={}) is None
 
 
-def test_check_text_flags_slots():
-    setup(language="en")
-    text = ps.check_text()
-    assert PEAK in text and BASE in text
-    assert "result: ready" in text
+def test_desktop_backend_serves_snapshot(tmp_path, monkeypatch):
+    # The test venv's pydantic_core is broken, so stub the tiny part of FastAPI we use.
+    class FakeRouter:
+        def __init__(self):
+            self.routes = []
 
+        def get(self, path):
+            def register(fn):
+                self.routes.append((path, fn))
+                return fn
+            return register
 
-def test_delegate_and_unmanaged_models_are_never_rewritten():
-    setup()
-    request = body()
-    # The delegate is a different agent: its requests are left alone even if it uses the same id.
-    assert ps.rewrite_request(dict(request), tue_peak()) is not None
-    assert ps.rewrite_request(dict(request), tue_peak(),
-                              agent_model="muse-spark-1.3-contributor") is None
-    assert ps.rewrite_request(dict(request), tue_peak(), agent_model=BASE) is not None
-    # A main model outside the two slots is the user's own pick: no silent rewrite.
-    assert ps.rewrite_request({"model": "gpt-5.2"}, tue_peak()) is None
+    fake_fastapi = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("fastapi", loader=None))
+    fake_fastapi.APIRouter = FakeRouter
+    monkeypatch.setitem(sys.modules, "fastapi", fake_fastapi)
 
-
-def test_middleware_receives_agent_model_from_context():
-    ctx = setup(windows_source="manual", manual_windows="00:00-23:59 x2")
-    assert ps.on_llm_request(request=body(), provider=PROVIDER,
-                             model="muse-spark-1.3-contributor") is None
-    assert ctx.state.data.get(ps._STATE_APPLIED) is None
-    result = ps.on_llm_request(request=body(), provider=PROVIDER, model=BASE)
-    assert result["request"]["model"] == PEAK
-
-
-def test_language_follows_hermes_ui_language(monkeypatch):
-    setup()  # language=auto
-    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
-    assert ps.status_text().startswith("Status:")
-    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru-RU")
-    assert ps.status_text().startswith("Статус:")
-
-
-def test_language_setting_overrides_hermes(monkeypatch):
-    setup(language="ru")
-    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
-    assert ps.status_text().startswith("Статус:")
-    setup(language="en")
-    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "ru")
-    assert ps.status_text().startswith("Status:")
-
-
-def test_help_and_commands_are_localized(monkeypatch):
-    setup()
-    monkeypatch.setattr(ps, "_hermes_ui_language", lambda: "en")
-    assert "/peak — short status" in ps.handle_command("help")
-    setup(language="ru")
-    assert "/peak — короткий статус" in ps.handle_command("help")
-    assert ps.handle_command("off").startswith("автопереключение")
-    setup(language="en")
-    assert ps.handle_command("off").startswith("auto switch")
+    spec = importlib.util.spec_from_file_location(
+        "mps_backend_api", PLUGIN_DIR / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    snapshot = tmp_path / "status.json"
+    snapshot.write_text('{"shown": "deepseek-v4.1-flash", "active": "hy4-flash", '
+                        '"phase": "peak", "reason": "ok"}', encoding="utf-8")
+    module._SNAPSHOT = snapshot
+    path, handler = module.router.routes[0]
+    import asyncio
+    assert path == "/status"
+    assert asyncio.run(handler())["active"] == PEAK
