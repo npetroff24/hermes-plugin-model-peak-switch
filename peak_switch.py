@@ -26,7 +26,7 @@ from . import peak_windows as pw
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "model-peak-switch"
-PLUGIN_VERSION = "3.0.3"
+PLUGIN_VERSION = "3.0.4"
 EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_BASE_URLS = {
     "opencode-go": "https://opencode.ai/zen/go/v1",

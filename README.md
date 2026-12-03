@@ -73,6 +73,8 @@ is inventoried but its `register()` never runs, so there is no chip. The chip sh
 — and the hover title carries the reason. The chip is not available in the terminal CLI — there
 `/peak` and the log are the indicators.
 
+![Status bar chip](docs/statusbar.png)
+
 ## Upgrading from 2.x → 3.0
 
 `base_provider`, `base_model`, `base_effort` and `peak_provider` are gone — the main model now

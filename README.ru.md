@@ -68,6 +68,8 @@ Next switch to deepseek-v4.1-flash at 14:00
 модель не задана или исчезла), причина — в подсказке при наведении. В терминале чипа нет — там
 индикаторы `/peak` и лог.
 
+![Чип в статусбаре](docs/statusbar.png)
+
 ## Обновление 2.x → 3.0
 
 `base_provider`, `base_model`, `base_effort`, `peak_provider` удалены: основная модель берётся из

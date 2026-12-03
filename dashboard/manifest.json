@@ -1,1 +1,5 @@
-{"name": "model-peak-switch", "api": "plugin_api.py"}
+{
+  "name": "model-peak-switch",
+  "api": "plugin_api.py",
+  "tab": {"path": "/model-peak-switch", "hidden": true}
+}

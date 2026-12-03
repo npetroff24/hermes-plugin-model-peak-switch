@@ -1,5 +1,5 @@
 name: model-peak-switch
-version: 3.0.3
+version: 3.0.4
 description: "Follows the model Hermes actually uses: the llm_request context supplies model/provider/base_url, so /model in chat and fallback are handled automatically. During that model's peak windows (cost.multipliers > 1 from the provider's public /models catalog) the outgoing request goes to the required peak_model; outside them it stays on the chosen model. Delegates (platform=subagent) are skipped; the model route in config.yaml and delegation.* are never written (only this plugin's own auto_switch setting persists on /peak on|off). Peak model is validated against the cached catalog; no network on the request hot path. /peak reports five honest states, and an optional desktop status-bar chip shows the real request model. UI language follows Hermes (English default, Russian available)."
 author: "npetroff24"
 kind: standalone
