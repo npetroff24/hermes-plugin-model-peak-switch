@@ -1,44 +1,19 @@
-import { host, useValue, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
+/**
+ * model-peak-switch desktop half: one status-bar chip.
+ * Plain ESM, SDK surface only. Reads host.state.model and polls the Python half's
+ * public REST namespace for the phase/effective-model snapshot.
+ */
+import { atom, host, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
-import { useEffect, useState } from 'react'
 
-function PeakChip({ ctx }) {
-  const [status, setStatus] = useState(null)
-  const shown = useValue(host.state.model)
+const data = atom({ text: 'peak: …', title: 'model-peak-switch' })
 
-  useEffect(() => {
-    let alive = true
-    const load = () => {
-      ctx.rest('/status').then((data) => { if (alive) setStatus(data) }).catch(() => {})
-    }
-    load()
-    const stop = ctx.setInterval(load, 15000)
-    return () => { alive = false; if (stop) stop() }
-  }, [ctx])
-
-  let text = 'peak: …'
-  let title = 'model-peak-switch: loading status'
-  if (status) {
-    if (status.reason === 'no_windows') {
-      text = `${shown || status.shown}: no peak`
-      title = `${text} — model-peak-switch does nothing`
-    } else if (status.reason === 'no_peak_model') {
-      text = `${shown || status.shown}: set peak_model`
-      title = 'Set the backup model in plugins.model-peak-switch.settings.peak_model'
-    } else if (status.reason === 'peak_missing') {
-      text = `${shown || status.shown}: peak model missing`
-      title = `Backup model ${status.peak || ''} is not in the provider catalog`
-    } else {
-      text = `${status.phase}: ${shown || status.shown} → ${status.active}`
-      title = `Hermes shows ${shown || status.shown}; requests go to ${status.active}${status.auto ? '' : ' (auto off)'}`
-    }
-  }
-
+function Chip() {
   return jsx('button', {
     type: 'button',
     className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
-    title,
-    children: text,
+    title: data.get().title,
+    children: data.get().text,
   })
 }
 
@@ -47,10 +22,36 @@ export default {
   name: 'model-peak-switch',
   register(ctx) {
     ctx.register({
-      id: 'status',
+      id: 'chip',
       area: STATUSBAR_AREAS.right,
-      order: 130,
-      render: () => jsx(PeakChip, { ctx }),
+      order: 1,
+      toggleLabel: 'Peak model',
+      render: () => jsx(Chip, {}),
     })
+
+    const load = () => {
+      ctx.rest('/status').then((s) => {
+        if (!s) return
+        const shown = host.state.model.get() || s.shown || ''
+        let text = 'peak: …'
+        let title = 'model-peak-switch: status'
+        if (s.reason === 'no_windows') {
+          text = `${shown}: no peak`
+          title = 'This model has no peak hours — plugin idle'
+        } else if (s.reason === 'no_peak_model') {
+          text = `${shown}: set peak_model`
+          title = 'Set plugins.model-peak-switch.settings.peak_model'
+        } else if (s.reason === 'peak_missing') {
+          text = `${shown}: peak model missing`
+          title = `Backup model ${s.peak || ''} is not in the provider catalog`
+        } else {
+          text = `${s.phase}: ${shown} -> ${s.active}`
+          title = `Hermes shows ${shown}; requests go to ${s.active}`
+        }
+        data.set({ text, title })
+      }).catch(() => {})
+    }
+    load()
+    ctx.setInterval(load, 15000)
   },
 }

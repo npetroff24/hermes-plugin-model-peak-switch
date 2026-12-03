@@ -65,11 +65,11 @@ automatic switching.
 ## Desktop status bar
 
 The package ships a desktop half (`desktop/plugin.js`) and a backend route
-(`dashboard/plugin_api.py` + `manifest.json`). Hermes copies the desktop half into
-`desktop-plugins/model-peak-switch/`; a small chip in the bottom bar shows the real request model
-and the idle reason. It reads `host.state.model` and polls `/api/plugins/model-peak-switch/status`
-every 15 s. The chip is not available in the terminal CLI — there `/peak` and the log are the
-indicators.
+(`dashboard/plugin_api.py` + `manifest.json`). The app copies the desktop half into
+`desktop-plugins/model-peak-switch/` on install/scan. If the chip does not appear, open
+**Capabilities → Plugins → Rescan** once (the running window does not always reload a manually
+copied `plugin.js`). The chip is not available in the terminal CLI — there `/peak` and the log are
+the indicators.
 
 ## Upgrading from 2.x → 3.0
 
