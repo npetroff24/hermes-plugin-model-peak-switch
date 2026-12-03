@@ -222,7 +222,7 @@ def test_reasoning_in_extra_body_is_updated():
 # --------------------------------------------------------------------------- status and commands
 
 def test_status_states_are_honest():
-    setup()
+    setup(windows_source="manual", manual_windows="00:00-23:59 x2")
     text = ps.status_text()
     assert text.startswith("Status: peak, Hermes shows deepseek-v4.1-flash")
     assert "requests go to hy4-flash" in text
@@ -271,7 +271,7 @@ def test_on_off():
 
 
 def test_middleware_contract_via_registered_handler():
-    setup()
+    setup(windows_source="manual", manual_windows="00:00-23:59 x2")
     result = ps.on_llm_request(body(), model=BASE, provider=PROVIDER,
                                base_url=BASE_URL, platform="main", session_id="s-real")
     assert isinstance(result, dict) and isinstance(result.get("request"), dict)
