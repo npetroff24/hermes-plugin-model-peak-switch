@@ -66,10 +66,10 @@ automatic switching.
 
 The package ships a desktop half (`desktop/plugin.js`) and a backend route
 (`dashboard/plugin_api.py` + `manifest.json`). The app copies the desktop half into
-`desktop-plugins/model-peak-switch/` on install/scan. If the chip does not appear, open
-**Capabilities → Plugins → Rescan** once (the running window does not always reload a manually
-copied `plugin.js`). The chip is not available in the terminal CLI — there `/peak` and the log are
-the indicators.
+`desktop-plugins/model-peak-switch/`, but a unified package's desktop half **ships opt-in**: enable
+it once in **Capabilities → Plugins** (the `model-peak-switch` row's desktop toggle). Until then it
+is inventoried but its `register()` never runs, so there is no chip. The chip is not available in
+the terminal CLI — there `/peak` and the log are the indicators.
 
 ## Upgrading from 2.x → 3.0
 

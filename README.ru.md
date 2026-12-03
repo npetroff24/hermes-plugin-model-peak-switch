@@ -60,10 +60,10 @@ Next switch to deepseek-v4.1-flash at 14:00
 
 В пакете есть desktop-часть (`desktop/plugin.js`) и backend-маршрут
 (`dashboard/plugin_api.py` + `manifest.json`). Hermes копирует desktop-часть в
-`desktop-plugins/model-peak-switch/` при установке/сканировании. Если чип не появился, открой
-**Возможности → Плагины → Rescan** — запущенное окно не всегда перегружает вручную скопированный
-`plugin.js`. Чип читает `host.state.model` и опрашивает `/api/plugins/model-peak-switch/status`
-раз в 15 с. В терминале чипа нет — там индикаторы `/peak` и лог.
+`desktop-plugins/model-peak-switch/`, но у единого пакета она **выключена по умолчанию**: включи
+её один раз в **Возможности → Плагины** (тумблер desktop-половины в строке `model-peak-switch`).
+До этого плагин есть в списке, но его `register()` не вызывается и чипа нет. В терминале чипа нет
+— там индикаторы `/peak` и лог.
 
 ## Обновление 2.x → 3.0
 
