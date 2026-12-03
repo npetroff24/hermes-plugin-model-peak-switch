@@ -1,19 +1,22 @@
 /**
  * model-peak-switch desktop half: one status-bar chip.
- * Plain ESM, SDK surface only. Reads host.state.model and polls the Python half's
- * public REST namespace for the phase/effective-model snapshot.
+ *
+ * Plain ESM, SDK surface only. The chip subscribes to an SDK atom (useValue) and polls the
+ * Python half's public REST namespace for the phase/effective-model snapshot.
+ * The desktop half of a unified package ships opt-in: enable it once in Capabilities → Plugins.
  */
-import { atom, host, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
+import { atom, host, useValue, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
 
 const data = atom({ text: 'peak: …', title: 'model-peak-switch' })
 
-function Chip() {
+function Chip({ data: store }) {
+  const snap = useValue(store)
   return jsx('button', {
     type: 'button',
-    className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
-    title: data.get().title,
-    children: data.get().text,
+    className: 'inline-flex h-full items-center gap-1 bg-transparent px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
+    title: snap.title,
+    children: snap.text,
   })
 }
 
@@ -24,9 +27,9 @@ export default {
     ctx.register({
       id: 'chip',
       area: STATUSBAR_AREAS.right,
-      order: 1,
+      order: 120,
       toggleLabel: 'Peak model',
-      render: () => jsx(Chip, {}),
+      render: () => jsx(Chip, { data }),
     })
 
     const load = () => {
