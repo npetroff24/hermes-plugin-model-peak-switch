@@ -316,7 +316,7 @@ def _catalog_file_path() -> Path:
 def _read_catalog_file() -> dict:
     try:
         data = json.loads(_catalog_file_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except Exception:
         return {}
     return data if isinstance(data, dict) else {}
 
