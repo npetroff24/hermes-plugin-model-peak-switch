@@ -139,8 +139,11 @@ export default {
     const load = () => {
       ctx.rest('/status').then((s) => {
         if (!s) return
-        const focused = host.state.focusedStoredSessionId.get() || host.state.focusedSessionId.get() || ''
-        const stale = Boolean(s.session_id && focused && s.session_id !== focused)
+        const focused = [
+          host.state.focusedStoredSessionId.get(),
+          host.state.focusedSessionId.get(),
+        ].filter(Boolean)
+        const stale = Boolean(s.session_id && focused.length && !focused.includes(s.session_id))
         const autoOff = s.auto === false
         const model = s.active || s.shown || ''
         let text = `Active: ${model}`
