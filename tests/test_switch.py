@@ -6,6 +6,7 @@ Run:  venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --rootdir=t
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import time
 from datetime import datetime, timezone
@@ -301,6 +302,12 @@ def test_desktop_backend_serves_snapshot(tmp_path, monkeypatch):
                 return fn
             return register
 
+        def post(self, path):
+            def register(fn):
+                self.routes.append((path, fn))
+                return fn
+            return register
+
     fake_fastapi = importlib.util.module_from_spec(
         importlib.util.spec_from_loader("fastapi", loader=None))
     fake_fastapi.APIRouter = FakeRouter
@@ -314,10 +321,48 @@ def test_desktop_backend_serves_snapshot(tmp_path, monkeypatch):
     snapshot.write_text('{"shown": "deepseek-v4.1-flash", "active": "hy4-flash", '
                         '"phase": "peak", "reason": "ok"}', encoding="utf-8")
     module._snapshot_path = lambda: snapshot
+    module._catalog_path = lambda: tmp_path / "catalog.json"
     path, handler = module.router.routes[0]
     import asyncio
     assert path == "/status"
     assert asyncio.run(handler())["active"] == PEAK
+
+
+def test_desktop_backend_lists_cached_models(tmp_path, monkeypatch):
+    class FakeRouter:
+        def __init__(self):
+            self.routes = []
+
+        def get(self, path):
+            def register(fn):
+                self.routes.append((path, fn))
+                return fn
+            return register
+
+        def post(self, path):
+            def register(fn):
+                self.routes.append((path, fn))
+                return fn
+            return register
+
+    fake_fastapi = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("fastapi", loader=None))
+    fake_fastapi.APIRouter = FakeRouter
+    monkeypatch.setitem(sys.modules, "fastapi", fake_fastapi)
+    spec = importlib.util.spec_from_file_location(
+        "mps_backend_api_models", PLUGIN_DIR / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({
+        "url": CATALOG_URL,
+        "models": {PEAK: {"efforts": ["none", "high"], "output": 65536}},
+    }), encoding="utf-8")
+    module._catalog_path = lambda: catalog
+    import asyncio
+    payload = asyncio.run(module.models())
+    assert payload["ready"] is True
+    assert [row["id"] for row in payload["models"]] == [PEAK]
 
 
 def test_catalog_fetch_declares_plugin_ua_and_rejects_redirect(monkeypatch):
@@ -359,8 +404,20 @@ def test_snapshot_uses_the_plugin_data_path(tmp_path, monkeypatch):
     ps._write_snapshot({
         "reason": "ok", "model": BASE, "active": PEAK, "phase": "peak",
         "peak": PEAK, "windows": [], "source": "auto", "auto": True,
-    }, at="2026-12-03T00:00:00+00:00")
-    assert '"active": "hy4-flash"' in target.read_text(encoding="utf-8")
+        "catalog_url": CATALOG_URL,
+    }, at="2026-12-03T00:00:00+00:00", session_id="s-1")
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert payload["active"] == PEAK
+    assert payload["session_id"] == "s-1"
+
+
+def test_catalog_cache_file_roundtrip(tmp_path, monkeypatch):
+    target = tmp_path / "catalog.json"
+    monkeypatch.setattr(ps, "_catalog_file_path", lambda: target)
+    ps._write_catalog_file(CATALOG_URL, CATALOG)
+    loaded = ps._read_catalog_file()
+    assert loaded["url"] == CATALOG_URL
+    assert loaded["models"][PEAK]["output"] == 65536
 
 
 def test_version_matches_the_manifest():

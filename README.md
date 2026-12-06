@@ -73,6 +73,10 @@ is inventoried but its `register()` never runs, so there is no chip. The chip sh
 — and the hover title carries the reason. The chip is not available in the terminal CLI — there
 `/peak` and the log are the indicators.
 
+The same desktop half adds **Settings → Plugins → Model Peak Switch**: a read-only main model, a
+backup-model list from the provider's public catalog, and Refresh. A model that no longer exists
+stays visible as `(not in catalog)` instead of silently disappearing.
+
 ![Status bar chip](docs/statusbar.png)
 
 ## Upgrading from 2.x → 3.0
@@ -96,10 +100,13 @@ is refused — the HTTP client and credentials belong to one route.
   memory and plugin state for six hours.
 - **Reads:** `display.language` and `model.default` from the Hermes config, to follow the UI
   language and the configured model.
-- **Writes:** `status.json` in `<hermes home>/plugin-data/model-peak-switch/` (the snapshot the
-  desktop chip reads), and the plugin's own `auto_switch` setting on `/peak on|off`. The model
-  route in `config.yaml`, `agent.model` and `delegation.*` are never written.
-- **Desktop:** the optional chip polls `/api/plugins/model-peak-switch/status` every 15 seconds.
+- **Writes:** `status.json` and `catalog.json` in `<hermes home>/plugin-data/model-peak-switch/`
+  (the chip snapshot and the shared model list), and the plugin's own `auto_switch` setting on
+  `/peak on|off`. The model route in `config.yaml`, `agent.model` and `delegation.*` are never
+  written.
+- **Desktop:** the optional chip polls `/api/plugins/model-peak-switch/status` every 15 seconds;
+  the settings page reads `/models` and `POST /refresh` fetches the public provider catalog without
+  credentials.
 - **Not used:** `.env`, `auth.json` or any credential store, shell commands, background processes,
   telemetry, self-update.
 

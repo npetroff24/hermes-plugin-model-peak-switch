@@ -68,6 +68,10 @@ Next switch to deepseek-v4.1-flash at 14:00
 модель не задана или исчезла), причина — в подсказке при наведении. В терминале чипа нет — там
 индикаторы `/peak` и лог.
 
+Та же desktop-часть добавляет **Настройки → Плагины → Model Peak Switch**: главная модель
+только для чтения, список запасных моделей из публичного каталога провайдера и кнопка Refresh.
+Модель, которой больше нет в каталоге, остаётся видимой как `(not in catalog)`.
+
 ![Чип в статусбаре](docs/statusbar.png)
 
 ## Обновление 2.x → 3.0
@@ -88,10 +92,12 @@ Next switch to deepseek-v4.1-flash at 14:00
   пути `llm_request` сеть не трогается; результат кэшируется в памяти и состоянии плагина на 6 ч.
 - **Чтение:** `display.language` и `model.default` из конфига Hermes — чтобы следовать языку UI и
   выбранной модели.
-- **Запись:** `status.json` в `<hermes home>/plugin-data/model-peak-switch/` (снимок для чипа) и
-  собственная настройка `auto_switch` по `/peak on|off`. Модельный маршрут в `config.yaml`,
-  `agent.model` и `delegation.*` не пишутся.
-- **Desktop:** опциональный чип опрашивает `/api/plugins/model-peak-switch/status` раз в 15 с.
+- **Запись:** `status.json` и `catalog.json` в `<hermes home>/plugin-data/model-peak-switch/`
+  (снимок для чипа и общий список моделей) и собственная настройка `auto_switch` по
+  `/peak on|off`. Модельный маршрут в `config.yaml`, `agent.model` и `delegation.*` не пишутся.
+- **Desktop:** опциональный чип опрашивает `/api/plugins/model-peak-switch/status` раз в 15 с;
+  страница настроек читает `/models`, а `POST /refresh` обновляет публичный каталог провайдера
+  без ключей.
 - **Не используется:** `.env`, `auth.json` или другое хранилище ключей, shell-команды, фоновые
   процессы, телеметрия, self-update.
 

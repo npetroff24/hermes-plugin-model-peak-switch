@@ -26,7 +26,7 @@ from . import peak_windows as pw
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "model-peak-switch"
-PLUGIN_VERSION = "3.0.4"
+PLUGIN_VERSION = "3.1.0"
 EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_BASE_URLS = {
     "opencode-go": "https://opencode.ai/zen/go/v1",
@@ -49,6 +49,7 @@ _STATE_AUTO = "auto"
 _STATE_SESSIONS = "session_models"
 _CATALOG_TTL_SECONDS = 6 * 3600
 _SESSION_LIMIT = 200
+_CATALOG_FILE = "catalog.json"
 
 _CTX: Any = None
 _CATALOG_MEMO: tuple[float, str, dict] = (0.0, "", {})
@@ -306,8 +307,33 @@ def _fetch_catalog(url: str) -> dict[str, dict]:
     return catalog
 
 
+def _catalog_file_path() -> Path:
+    """Shared read cache for the settings page and the dashboard backend."""
+    from plugins.plugin_storage import plugin_data_dir
+    return plugin_data_dir(PLUGIN_NAME) / _CATALOG_FILE
+
+
+def _read_catalog_file() -> dict:
+    try:
+        data = json.loads(_catalog_file_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_catalog_file(url: str, models: dict[str, dict]) -> None:
+    try:
+        _catalog_file_path().write_text(
+            json.dumps({"fetched_at": _time.time(), "url": url, "models": models},
+                       ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        logger.debug("model-peak-switch: catalog cache write failed", exc_info=True)
+
+
 def _catalog(*, force: bool = False, base_url: str = "", provider: str = "") -> dict[str, dict]:
-    """Memory -> plugin state (6h) -> network. On the hot path callers pass no ``force``."""
+    """Memory -> plugin state (6h) -> plugin-data cache (6h) -> network on ``force``."""
     global _CATALOG_MEMO
     url = _catalog_url(base_url, provider)
     if not url:
@@ -324,6 +350,12 @@ def _catalog(*, force: bool = False, base_url: str = "", provider: str = "") -> 
             and isinstance(stored.get("models"), dict)):
         _CATALOG_MEMO = (float(stored.get("fetched_at") or now), url, stored["models"])
         return stored["models"]
+    from_file = _read_catalog_file()
+    if (not force and from_file.get("url") == url
+            and now - float(from_file.get("fetched_at") or 0) < _CATALOG_TTL_SECONDS
+            and isinstance(from_file.get("models"), dict)):
+        _CATALOG_MEMO = (float(from_file.get("fetched_at") or now), url, from_file["models"])
+        return from_file["models"]
     if force:
         try:
             models = _fetch_catalog(url)
@@ -334,6 +366,7 @@ def _catalog(*, force: bool = False, base_url: str = "", provider: str = "") -> 
             return memo_value if memo_url == url else {}
         _CATALOG_MEMO = (now, url, models)
         _state_set(_STATE_CATALOG, {"fetched_at": now, "url": url, "models": models})
+        _write_catalog_file(url, models)
         return models
     # Hot path: never fetch. Cold cache = fail closed.
     return memo_value if memo_url == url else {}
@@ -486,7 +519,7 @@ def _snapshot_path() -> Path:
     return plugin_data_dir(PLUGIN_NAME) / "status.json"
 
 
-def _write_snapshot(outcome: dict, *, at: str) -> None:
+def _write_snapshot(outcome: dict, *, at: str, session_id: str = "") -> None:
     """Small JSON in the plugin-data root so the public plugin_api.py backend can serve it."""
     global _LAST_SNAPSHOT
     reason = outcome["reason"]
@@ -496,6 +529,8 @@ def _write_snapshot(outcome: dict, *, at: str) -> None:
         "shown": shown, "active": active, "phase": outcome["phase"] if reason == "ok" else "idle",
         "reason": reason, "peak": outcome["peak"], "windows": len(outcome["windows"]),
         "source": outcome["source"], "auto": outcome["auto"], "at": at,
+        "session_id": session_id, "catalog_url": outcome["catalog_url"],
+        "provider": _LAST["provider"], "version": PLUGIN_VERSION,
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     if encoded == _LAST_SNAPSHOT:
@@ -525,7 +560,7 @@ def on_llm_request(request=None, **kwargs):
             return None
         _remember(session_id, model, provider, base_url)
         now = datetime.now(timezone.utc)
-        outcome = _write_snapshot_safe(now, model, base_url, provider)
+        outcome = _write_snapshot_safe(now, model, base_url, provider, session_id)
         result = rewrite_request(request, now, context_model=model, platform=platform,
                                  base_url=base_url, provider=provider)
         if result is None:
@@ -554,10 +589,11 @@ def on_llm_request(request=None, **kwargs):
         return None
 
 
-def _write_snapshot_safe(now: datetime, model: str, base_url: str, provider: str) -> dict:
+def _write_snapshot_safe(now: datetime, model: str, base_url: str, provider: str,
+                         session_id: str = "") -> dict:
     try:
         outcome = _eval(now, model, base_url, provider)
-        _write_snapshot(outcome, at=now.isoformat(timespec="seconds"))
+        _write_snapshot(outcome, at=now.isoformat(timespec="seconds"), session_id=session_id)
         return outcome
     except Exception:
         logger.debug("model-peak-switch: status evaluation failed", exc_info=True)
