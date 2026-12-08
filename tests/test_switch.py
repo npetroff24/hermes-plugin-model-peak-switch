@@ -403,12 +403,14 @@ def test_snapshot_uses_the_plugin_data_path(tmp_path, monkeypatch):
     monkeypatch.setattr(ps, "_snapshot_path", lambda: target)
     ps._write_snapshot({
         "reason": "ok", "model": BASE, "active": PEAK, "phase": "peak",
-        "peak": PEAK, "windows": [], "source": "auto", "auto": True,
+        "peak": PEAK, "windows": [ps.pw.Window(600, 840, 2.0, frozenset({0, 1, 2, 3, 4}))],
+        "source": "auto", "auto": True,
         "catalog_url": CATALOG_URL,
     }, at="2026-12-03T00:00:00+00:00", session_id="s-1")
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["active"] == PEAK
     assert payload["session_id"] == "s-1"
+    assert payload["window_ranges"][0]["days"] == [0, 1, 2, 3, 4]
 
 
 def test_catalog_cache_file_roundtrip(tmp_path, monkeypatch):

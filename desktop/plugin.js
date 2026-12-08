@@ -22,6 +22,18 @@ function statusLine(s) {
   return s.phase === 'peak' ? 'Active — peak' : 'Active — no peak now'
 }
 
+function inPeakNow(s) {
+  const ranges = s.window_ranges
+  if (!Array.isArray(ranges) || !ranges.length) return s.phase === 'peak'
+  const now = new Date()
+  const minute = now.getUTCHours() * 60 + now.getUTCMinutes()
+  const weekday = (now.getUTCDay() + 6) % 7 // Window days are 0=Mon
+  return ranges.some(w =>
+    (w.days == null || w.days.includes(weekday)) &&
+    (w.start <= w.end ? (minute >= w.start && minute < w.end)
+                      : (minute >= w.start || minute < w.end)))
+}
+
 function Chip({ data: store }) {
   const snap = useValue(store)
   return jsx('button', {
@@ -145,9 +157,11 @@ export default {
         ].filter(Boolean)
         const stale = Boolean(s.session_id && focused.length && !focused.includes(s.session_id))
         const autoOff = s.auto === false
-        const model = s.active || s.shown || ''
+        const peakNow = s.reason === 'ok' && !autoOff && inPeakNow(s)
+        const phase = peakNow ? 'peak' : 'base'
+        const model = peakNow ? (s.peak || s.active || '') : (s.shown || s.active || '')
         let text = `Active: ${model}`
-        let title = `Requests: ${model}${s.phase === 'peak' ? ' · peak' : ''}`
+        let title = `Requests: ${model}${peakNow ? ' · peak' : ''}`
 
         if (stale) {
           text = `Last request: ${model || '—'}`
@@ -166,7 +180,7 @@ export default {
           title = `Automatic switching is off — /peak on. Requests stay on ${model}`
         } else if (s.reason === 'ok') {
           text = `Active: ${model}`
-          title = `Requests: ${model}${s.phase === 'peak' ? ' · peak' : ''}`
+          title = `Requests: ${model}${phase === 'peak' ? ' · peak' : ''}`
         } else {
           text = 'Peak: …'
           title = 'model-peak-switch: waiting for the first request'

@@ -528,6 +528,11 @@ def _write_snapshot(outcome: dict, *, at: str, session_id: str = "") -> None:
     payload = {
         "shown": shown, "active": active, "phase": outcome["phase"] if reason == "ok" else "idle",
         "reason": reason, "peak": outcome["peak"], "windows": len(outcome["windows"]),
+        "window_ranges": [
+            {"start": w.start, "end": w.end,
+             "days": sorted(w.days) if w.days else None}
+            for w in outcome["windows"]
+        ],
         "source": outcome["source"], "auto": outcome["auto"], "at": at,
         "session_id": session_id, "catalog_url": outcome["catalog_url"],
         "provider": _LAST["provider"], "version": PLUGIN_VERSION,
