@@ -421,7 +421,9 @@ def _eval(now: datetime, model: str, base_url: str = "", provider: str = "") -> 
         "auto": _auto_enabled(), "catalog_url": _catalog_url(base_url, provider),
     }
     if not windows:
-        result["reason"] = "no_windows"
+        result["reason"] = ("catalog_missing" if source == "auto"
+                            and not _catalog(base_url=base_url, provider=provider)
+                            else "no_windows")
         return result
     if not peak or _normalized(peak) == _normalized(model):
         result["reason"] = "no_peak_model"

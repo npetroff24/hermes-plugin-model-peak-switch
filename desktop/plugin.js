@@ -16,6 +16,7 @@ const pageState = atom({ models: [], status: null, selected: '', error: '', busy
 function statusLine(s) {
   if (!s || s.reason === 'unknown') return 'Waiting for the first request'
   if (s.reason === 'no_windows') return 'Inactive — this model has no peak windows'
+  if (s.reason === 'catalog_missing') return 'Model catalog is stale or unavailable — press Refresh'
   if (s.reason === 'no_peak_model') return 'No backup model selected'
   if (s.reason === 'peak_missing') return `Backup model ${s.peak || ''} is not in the provider catalog`
   if (s.auto === false) return 'Automatic switching is off'
@@ -166,6 +167,9 @@ export default {
         if (stale) {
           text = `Last request: ${model || '—'}`
           title = 'No request in this session yet'
+        } else if (s.reason === 'catalog_missing') {
+          text = '⚠ Catalog expired'
+          title = 'No fresh provider catalog. Open Settings → Plugins and press Refresh.'
         } else if (s.reason === 'no_windows') {
           text = 'Peak: inactive'
           title = 'This model has no peak windows — no switching'

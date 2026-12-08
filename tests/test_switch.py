@@ -120,6 +120,14 @@ def test_manual_windows_offline():
     assert pw.is_peak(tue_peak(), windows) is True
 
 
+def test_stale_catalog_is_not_reported_as_no_windows(monkeypatch):
+    setup()
+    monkeypatch.setattr(ps, "_catalog", lambda **kwargs: {})
+    out = ps._eval(tue_peak(), BASE, BASE_URL, PROVIDER)
+    assert out["reason"] == "catalog_missing"
+    assert out["windows"] == []
+
+
 def test_describe_is_localized():
     windows = pw.parse_multipliers(CATALOG[BASE]["multipliers"])
     assert pw.describe(windows, "en")[0] == "Mon-Fri 01:00–04:00 UTC ×2"
