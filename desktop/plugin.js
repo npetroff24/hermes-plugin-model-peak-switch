@@ -239,7 +239,7 @@ export default {
           text = '⚠ Catalog expired'
           title = 'No fresh provider catalog. Open Settings → Plugins and press Refresh.'
         } else if (s.reason === 'no_windows') {
-          text = 'Peak: inactive'
+          text = 'Peak: none'
           title = 'This model has no peak windows — no switching'
         } else if (s.reason === 'no_peak_model') {
           text = '⚠ Set backup'

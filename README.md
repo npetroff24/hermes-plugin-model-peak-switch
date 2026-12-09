@@ -69,7 +69,7 @@ The package ships a desktop half (`desktop/plugin.js`) and a backend route
 `desktop-plugins/model-peak-switch/`, but a unified package's desktop half **ships opt-in**: enable
 it once in **Capabilities → Plugins** (the `model-peak-switch` row's desktop toggle). Until then it
 is inventoried but its `register()` never runs, so there is no chip. The chip shows `Active: <model>`
-when switching is live, `Peak: inactive` when the main model has no peak windows, and
+when switching is live, `Peak: none` when the main model has no peak windows, and
 `⚠ Set backup` / `⚠ Backup missing` when the backup slot cannot be used; the hover title carries
 the reason. The chip is not available in the terminal CLI — there `/peak` and the log are the
 indicators.
