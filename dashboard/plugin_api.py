@@ -7,6 +7,7 @@ reads them, plus one explicit public-catalog refresh: no credentials, no config 
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -127,11 +128,12 @@ async def refresh() -> dict:
         return {"ok": False, "error": "The catalog response has no models."}
 
     try:
-        _catalog_path().write_text(
-            json.dumps({"fetched_at": time.time(), "url": url, "models": models},
-                       ensure_ascii=False),
-            encoding="utf-8",
-        )
+        target = _catalog_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.tmp{os.getpid()}")
+        tmp.write_text(json.dumps({"fetched_at": time.time(), "url": url, "models": models},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
     except Exception as exc:
         return {"ok": False, "error": f"cache write failed: {exc}"}
     return {"ok": True, **_models_payload()}

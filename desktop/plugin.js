@@ -11,7 +11,35 @@ import { atom, host, useValue, Button, ListRow, STATUSBAR_AREAS, Select, SelectC
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const data = atom({ text: 'Peak: …', title: 'model-peak-switch' })
-const pageState = atom({ models: [], status: null, selected: '', error: '', busy: false })
+const pageState = atom({ models: [], status: null, selected: '', effort: '', error: '', busy: false })
+
+const LADDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
+function effortsOf(models, id) {
+  const row = (models || []).find(m => m.id === id)
+  return row && Array.isArray(row.efforts) ? row.efforts : []
+}
+
+/** The requested level when the model supports it, else the nearest weaker one, else its floor. */
+function nearestWeaker(level, levels) {
+  if (!levels.length) return ''
+  const want = String(level || '').toLowerCase()
+  if (levels.includes(want)) return want
+  const at = LADDER.indexOf(want)
+  for (let i = at; i >= 0; i -= 1) if (levels.includes(LADDER[i])) return LADDER[i]
+  return levels[0]
+}
+
+/** "windows of 09.12 (4h)" — the date the cached provider catalog was fetched. */
+function windowsNote(s) {
+  if (!s || !s.catalog_fetched_at) return ''
+  const d = new Date(Number(s.catalog_fetched_at) * 1000)
+  const stamp = `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+  const hours = Number(s.catalog_age_hours)
+  if (!Number.isFinite(hours)) return `windows of ${stamp}`
+  const age = hours < 1 ? '<1h' : `${Math.round(hours)}h`
+  return `windows of ${stamp} (${age}${hours > 30 ? ', refresh failed' : ''})`
+}
 
 function statusLine(s) {
   if (!s || s.reason === 'unknown') return 'Waiting for the first request'
@@ -66,17 +94,16 @@ function SettingsPage({ ctx }) {
 
   useEffect(() => { load(false) }, [])
 
-  const save = async (model) => {
-    if (!model) return
-    setSaving(model)
+  const persist = async (patch) => {
+    setSaving(Object.keys(patch).join(','))
     try {
       await host.request('plugins.manage', {
         action: 'settings',
         key: 'model-peak-switch',
-        values: { peak_model: model },
+        values: patch,
       })
       const status = await ctx.rest('/status')
-      pageState.set({ ...pageState.get(), status, selected: model, error: '' })
+      pageState.set({ ...pageState.get(), status, ...patch, error: '' })
     } catch (err) {
       pageState.set({ ...pageState.get(), error: String(err && err.message ? err.message : err) })
     } finally {
@@ -84,11 +111,28 @@ function SettingsPage({ ctx }) {
     }
   }
 
+  const saveModel = (model) => {
+    if (!model) return
+    const levels = effortsOf(state.models, model)
+    const fallback = state.effort || (state.status && state.status.peak_effort) || 'medium'
+    persist({ peak_model: model, peak_effort: levels.length ? nearestWeaker(fallback, levels) : '' })
+  }
+
+  const saveEffort = (effort) => {
+    if (!effort) return
+    persist({ peak_effort: effort })
+  }
+
   const status = state.status
   const shown = status && (status.shown || status.active) ? (status.shown || status.active) : '—'
   const current = state.selected || (status && status.peak ? status.peak : '')
   const ids = state.models.map(m => m.id)
   const options = current && !ids.includes(current) ? [current, ...ids] : ids
+  const levels = effortsOf(state.models, current)
+  const effortValue = state.effort || (status && status.peak_effort) || ''
+  const effortEffective = status && status.peak_effort_effective ? status.peak_effort_effective : ''
+  const effortNote = effortValue && levels.length && !levels.includes(effortValue) && effortEffective
+    ? `${effortValue} → ${effortEffective}` : ''
 
   return jsxs('div', {
     className: 'flex flex-col gap-4',
@@ -104,7 +148,7 @@ function SettingsPage({ ctx }) {
         action: jsxs('div', { className: 'flex items-center gap-2', children: [
           jsxs(Select, {
             value: current,
-            onValueChange: save,
+            onValueChange: saveModel,
             disabled: Boolean(saving),
             children: [
               jsx(SelectTrigger, { className: 'h-8 w-[240px] rounded-md', children: jsx(SelectValue, { placeholder: 'Choose a model' }) }),
@@ -122,6 +166,27 @@ function SettingsPage({ ctx }) {
             onClick: () => load(true),
             children: state.busy ? 'Refreshing…' : 'Refresh',
           }),
+        ] }),
+      }),
+      jsx(ListRow, {
+        title: 'Reasoning level',
+        description: levels.length
+          ? 'Used only inside peak windows. The list is what the provider publishes for the chosen backup model.'
+          : 'The provider publishes no reasoning levels for this model — nothing to choose.',
+        action: jsxs('div', { className: 'flex items-center gap-2', children: [
+          jsxs(Select, {
+            value: effortValue,
+            onValueChange: saveEffort,
+            disabled: !levels.length || Boolean(saving),
+            children: [
+              jsx(SelectTrigger, { className: 'h-8 w-[200px] rounded-md', children: jsx(SelectValue, { placeholder: levels.length ? 'Choose a level' : 'Not available' }) }),
+              jsx(SelectContent, { children: levels.map(level => jsx(SelectItem, {
+                value: level,
+                children: level,
+              }, level)) }),
+            ],
+          }),
+          effortNote ? jsx('span', { className: 'text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)', children: effortNote }) : null,
         ] }),
       }),
       jsx(ListRow, { title: 'Status', description: statusLine(status), action: null }),
@@ -161,8 +226,11 @@ export default {
         const peakNow = s.reason === 'ok' && !autoOff && inPeakNow(s)
         const phase = peakNow ? 'peak' : 'base'
         const model = peakNow ? (s.peak || s.active || '') : (s.shown || s.active || '')
+        const effortNow = peakNow ? (s.peak_effort_effective || s.peak_effort || '') : ''
+        const note = windowsNote(s)
+        const detail = `${peakNow ? ' · peak' : ''}${effortNow ? ` · effort ${effortNow}` : ''}${note ? ` · ${note}` : ''}`
         let text = `Active: ${model}`
-        let title = `Requests: ${model}${peakNow ? ' · peak' : ''}`
+        let title = `Requests: ${model}${detail}`
 
         if (stale) {
           text = `Last request: ${model || '—'}`
@@ -184,7 +252,7 @@ export default {
           title = `Automatic switching is off — /peak on. Requests stay on ${model}`
         } else if (s.reason === 'ok') {
           text = `Active: ${model}`
-          title = `Requests: ${model}${phase === 'peak' ? ' · peak' : ''}`
+          title = `Requests: ${model}${detail}`
         } else {
           text = 'Peak: …'
           title = 'model-peak-switch: waiting for the first request'

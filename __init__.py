@@ -24,4 +24,7 @@ def register(ctx) -> None:
         description="Provider peak windows: switch the main model inside the request, status, check.",
         args_hint="[status|all|check|windows|on|off]",
     )
-    logger.debug("model-peak-switch registered (llm_request middleware)")
+    # Keep the cached provider catalog at most a day old without touching the request hot path.
+    # Registering a daemon thread costs nothing here (it sleeps first) and dies with the process.
+    peak_switch.start_refresher()
+    logger.debug("model-peak-switch registered (llm_request middleware, daily catalog refresh)")

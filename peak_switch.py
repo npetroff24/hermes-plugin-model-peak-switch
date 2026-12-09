@@ -14,8 +14,11 @@ state for six hours; the network is never touched on the request hot path.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
+import threading
 import time as _time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +29,7 @@ from . import peak_windows as pw
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "model-peak-switch"
-PLUGIN_VERSION = "3.1.0"
+PLUGIN_VERSION = "3.1.1"
 EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_BASE_URLS = {
     "opencode-go": "https://opencode.ai/zen/go/v1",
@@ -35,7 +38,7 @@ DEFAULT_BASE_URLS = {
 
 DEFAULTS: dict[str, Any] = {
     "peak_model": "",       # required in plugin.yaml: no safe universal default
-    "peak_effort": "high",
+    "peak_effort": "medium",
     "auto_switch": True,
     "windows_source": "auto",
     "manual_windows": "",
@@ -47,9 +50,12 @@ _STATE_APPLIED = "applied"
 _STATE_CATALOG = "catalog"
 _STATE_AUTO = "auto"
 _STATE_SESSIONS = "session_models"
-_CATALOG_TTL_SECONDS = 6 * 3600
+_CATALOG_TTL_SECONDS = 24 * 3600          # refresh cadence; a cached catalog never expires for reads
+_REFRESH_INTERVAL_SECONDS = 30 * 60       # how often the refresher checks the cache age
+_REFRESH_FIRST_DELAY = 8.0                # let process startup settle before the first check
 _SESSION_LIMIT = 200
 _CATALOG_FILE = "catalog.json"
+_REFRESH_LOCK_FILE = "refresh.lock"
 
 _CTX: Any = None
 _CATALOG_MEMO: tuple[float, str, dict] = (0.0, "", {})
@@ -321,60 +327,196 @@ def _read_catalog_file() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    """Write beside the target and rename, so a reader never sees a half-written catalog."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _write_catalog_file(url: str, models: dict[str, dict]) -> None:
     try:
-        _catalog_file_path().write_text(
-            json.dumps({"fetched_at": _time.time(), "url": url, "models": models},
-                       ensure_ascii=False),
-            encoding="utf-8",
-        )
+        _write_json_atomic(_catalog_file_path(),
+                           {"fetched_at": _time.time(), "url": url, "models": models})
     except Exception:
         logger.debug("model-peak-switch: catalog cache write failed", exc_info=True)
 
 
+def _catalog_cached(url: str) -> dict[str, dict]:
+    """Last known catalog: memory -> plugin state -> plugin-data file.
+
+    Age never invalidates a cached catalog: the windows of a model change rarely, and a stale
+    catalog is always better than "no windows" (which silently disables switching). The age only
+    decides when the refresher fetches again.
+    """
+    global _CATALOG_MEMO
+    memo_at, memo_url, memo_value = _CATALOG_MEMO
+    if memo_value and memo_url == url:
+        return memo_value
+    stored = _state_get(_STATE_CATALOG) or {}
+    if (isinstance(stored, dict) and stored.get("url") == url
+            and isinstance(stored.get("models"), dict) and stored["models"]):
+        _CATALOG_MEMO = (float(stored.get("fetched_at") or 0.0), url, stored["models"])
+        return stored["models"]
+    from_file = _read_catalog_file()
+    if (from_file.get("url") == url and isinstance(from_file.get("models"), dict)
+            and from_file["models"]):
+        _CATALOG_MEMO = (float(from_file.get("fetched_at") or 0.0), url, from_file["models"])
+        return from_file["models"]
+    return {}
+
+
+def _catalog_fetched_at(url: str) -> float:
+    """When the cached catalog for *url* was fetched (0.0 when there is none)."""
+    memo_at, memo_url, memo_value = _CATALOG_MEMO
+    if memo_value and memo_url == url and memo_at:
+        return memo_at
+    stored = _state_get(_STATE_CATALOG) or {}
+    if isinstance(stored, dict) and stored.get("url") == url:
+        stamp = float(stored.get("fetched_at") or 0.0)
+        if stamp:
+            return stamp
+    from_file = _read_catalog_file()
+    if from_file.get("url") == url:
+        return float(from_file.get("fetched_at") or 0.0)
+    return 0.0
+
+
+def _catalog_age_seconds(url: str) -> Optional[float]:
+    """Seconds since the cached catalog was fetched; ``None`` when nothing is cached yet."""
+    stamp = _catalog_fetched_at(url)
+    return None if not stamp else max(0.0, _time.time() - stamp)
+
+
 def _catalog(*, force: bool = False, base_url: str = "", provider: str = "") -> dict[str, dict]:
-    """Memory -> plugin state (6h) -> plugin-data cache (6h) -> network on ``force``."""
+    """Read the cache on the hot path; ``force`` fetches the public catalog once.
+
+    A failed or empty fetch keeps the previous catalog untouched — switching must not stop
+    because the provider's catalog endpoint hiccuped.
+    """
     global _CATALOG_MEMO
     url = _catalog_url(base_url, provider)
     if not url:
         _warn_once("no-catalog-url",
                    "model-peak-switch: no catalog URL for %r — set catalog_url", provider)
         return {}
-    memo_at, memo_url, memo_value = _CATALOG_MEMO
+    if not force:
+        return _catalog_cached(url)
     now = _time.time()
-    if not force and memo_value and memo_url == url and now - memo_at < _CATALOG_TTL_SECONDS:
-        return memo_value
-    stored = _state_get(_STATE_CATALOG) or {}
-    if (not force and isinstance(stored, dict) and stored.get("url") == url
-            and now - float(stored.get("fetched_at") or 0) < _CATALOG_TTL_SECONDS
-            and isinstance(stored.get("models"), dict)):
-        _CATALOG_MEMO = (float(stored.get("fetched_at") or now), url, stored["models"])
-        return stored["models"]
-    from_file = _read_catalog_file()
-    if (not force and from_file.get("url") == url
-            and now - float(from_file.get("fetched_at") or 0) < _CATALOG_TTL_SECONDS
-            and isinstance(from_file.get("models"), dict)):
-        _CATALOG_MEMO = (float(from_file.get("fetched_at") or now), url, from_file["models"])
-        return from_file["models"]
-    if force:
-        try:
-            models = _fetch_catalog(url)
-        except Exception as exc:
-            _warn_once(f"fetch:{url}", "model-peak-switch: /models fetch failed (%s): %s", url, exc)
-            return memo_value if memo_url == url else {}
-        if not models:
-            return memo_value if memo_url == url else {}
-        _CATALOG_MEMO = (now, url, models)
-        _state_set(_STATE_CATALOG, {"fetched_at": now, "url": url, "models": models})
-        _write_catalog_file(url, models)
-        return models
-    # Hot path: never fetch. Cold cache = fail closed.
-    return memo_value if memo_url == url else {}
+    try:
+        models = _fetch_catalog(url)
+    except Exception as exc:
+        _warn_once(f"fetch:{url}", "model-peak-switch: /models fetch failed (%s): %s", url, exc)
+        return _catalog_cached(url)
+    if not models:
+        _warn_once(f"empty:{url}", "model-peak-switch: /models returned no models (%s)", url)
+        return _catalog_cached(url)
+    _CATALOG_MEMO = (now, url, models)
+    _state_set(_STATE_CATALOG, {"fetched_at": now, "url": url, "models": models})
+    _write_catalog_file(url, models)
+    return models
 
 
 def _entry(model: str, base_url: str = "", provider: str = "") -> dict:
     entry = _catalog(base_url=base_url, provider=provider).get(model)
     return entry if isinstance(entry, dict) else {}
+
+
+# --------------------------------------------------------------------------- daily refresh
+
+_REFRESHER: Optional[threading.Thread] = None
+_REFRESHER_STOP = threading.Event()
+
+
+@contextlib.contextmanager
+def _refresh_slot():
+    """Non-blocking cross-process lock: one process fetches the catalog at a time."""
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+        path = plugin_data_dir(PLUGIN_NAME) / _REFRESH_LOCK_FILE
+    except Exception:
+        yield True
+        return
+    try:
+        import fcntl
+    except Exception:
+        yield True
+        return
+    handle = None
+    try:
+        handle = open(path, "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if handle is not None:
+            handle.close()
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def _refresh_target() -> tuple[str, str, str]:
+    """``(catalog_url, base_url, provider)`` for the refresher, before any request arrived."""
+    base_url = _LAST["base_url"]
+    provider = _LAST["provider"]
+    if not base_url:
+        model = _hermes_config().get("model") or {}
+        base_url = str(model.get("base_url") or "")
+        provider = provider or str(model.get("provider") or "")
+    return _catalog_url(base_url, provider), base_url, provider
+
+
+def refresh_catalog_if_due(*, force: bool = False) -> bool:
+    """Fetch the public catalog when it is older than the cadence (or *force*). True when fetched."""
+    url, base_url, provider = _refresh_target()
+    if not url:
+        return False
+    if not force:
+        age = _catalog_age_seconds(url)
+        if age is not None and age < _CATALOG_TTL_SECONDS:
+            return False
+    with _refresh_slot() as got:
+        if not got:
+            return False
+        if not force:
+            age = _catalog_age_seconds(url)
+            if age is not None and age < _CATALOG_TTL_SECONDS:
+                return False
+        models = _catalog(force=True, base_url=base_url, provider=provider)
+        if not models:
+            return False
+    logger.info("model-peak-switch: catalog refreshed — %d models (%s)", len(models), url)
+    return True
+
+
+def _refresher_loop() -> None:
+    _REFRESHER_STOP.wait(_REFRESH_FIRST_DELAY)
+    while not _REFRESHER_STOP.is_set():
+        try:
+            refresh_catalog_if_due()
+        except Exception:
+            logger.debug("model-peak-switch: refresh pass failed", exc_info=True)
+        _REFRESHER_STOP.wait(_REFRESH_INTERVAL_SECONDS)
+
+
+def start_refresher() -> None:
+    """One daemon thread per process keeps the cached catalog at most a day old.
+
+    Persisted work lives in the cache file, not in the thread: a process that dies loses nothing,
+    and the next process picks the age check up from disk.
+    """
+    global _REFRESHER
+    if _REFRESHER is not None and _REFRESHER.is_alive():
+        return
+    _REFRESHER = threading.Thread(target=_refresher_loop, name="model-peak-switch-refresh",
+                                  daemon=True)
+    _REFRESHER.start()
 
 
 def effective_effort(model: str, effort: str, base_url: str = "", provider: str = "") -> str:
@@ -414,11 +556,17 @@ def _eval(now: datetime, model: str, base_url: str = "", provider: str = "") -> 
     model = model or _model_for()
     peak = _peak_model()
     windows, source = peak_windows(model, base_url, provider)
+    catalog_url = _catalog_url(base_url, provider)
+    requested_effort = str(_setting("peak_effort") or "")
     result: dict[str, Any] = {
         "model": model, "peak": peak, "windows": windows, "source": source,
         "phase": "peak" if pw.is_peak(now, windows) else "base",
         "active": model, "reason": "ok", "next": _next_change(now, windows),
-        "auto": _auto_enabled(), "catalog_url": _catalog_url(base_url, provider),
+        "auto": _auto_enabled(), "catalog_url": catalog_url,
+        "peak_effort": requested_effort,
+        "peak_effort_effective": (effective_effort(peak, requested_effort, base_url, provider)
+                                  if peak else ""),
+        "catalog_fetched_at": _catalog_fetched_at(catalog_url) if catalog_url else 0.0,
     }
     if not windows:
         result["reason"] = ("catalog_missing" if source == "auto"
@@ -537,6 +685,12 @@ def _write_snapshot(outcome: dict, *, at: str, session_id: str = "") -> None:
         ],
         "source": outcome["source"], "auto": outcome["auto"], "at": at,
         "session_id": session_id, "catalog_url": outcome["catalog_url"],
+        "catalog_fetched_at": outcome.get("catalog_fetched_at") or 0.0,
+        "catalog_age_hours": (
+            round(max(0.0, _time.time() - float(outcome["catalog_fetched_at"])) / 3600.0, 1)
+            if outcome.get("catalog_fetched_at") else None),
+        "peak_effort": outcome.get("peak_effort") or "",
+        "peak_effort_effective": outcome.get("peak_effort_effective") or "",
         "provider": _LAST["provider"], "version": PLUGIN_VERSION,
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)

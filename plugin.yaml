@@ -1,6 +1,6 @@
 name: model-peak-switch
-version: 3.1.0
-description: "Follows the model Hermes actually uses: the llm_request context supplies model/provider/base_url, so /model in chat and fallback are handled automatically. During that model's peak windows (cost.multipliers > 1 from the provider's public /models catalog) the outgoing request goes to the required peak_model; outside them it stays on the chosen model. Delegates (platform=subagent) are skipped; the model route in config.yaml and delegation.* are never written (only this plugin's own auto_switch setting persists on /peak on|off). Peak model is validated against the cached catalog; no network on the request hot path. /peak reports five honest states, and an optional desktop status-bar chip shows the real request model. UI language follows Hermes (English default, Russian available)."
+version: 3.1.1
+description: "Follows the model Hermes actually uses: the llm_request context supplies model/provider/base_url, so /model in chat and fallback are handled automatically. During that model's peak windows (cost.multipliers > 1 from the provider's public /models catalog) the outgoing request goes to the required peak_model; outside them it stays on the chosen model. Delegates (platform=subagent) are skipped; the model route in config.yaml and delegation.* are never written (only this plugin's own auto_switch setting persists on /peak on|off). The public catalog is refreshed by a daemon thread at most once a day and cached indefinitely: a failed refresh keeps the previous windows. No network on the request hot path. /peak reports five honest states, and an optional desktop status-bar chip shows the real request model. UI language follows Hermes (English default, Russian available)."
 author: "npetroff24"
 kind: standalone
 provides_middleware: ["llm_request"]
@@ -16,10 +16,10 @@ config_schema:
     description: "The model Hermes switches to inside the main model's peak windows. Open Settings → Plugins → Model Peak Switch for the provider list and a read-only view of the main model."
   peak_effort:
     type: str
-    default: high
+    default: medium
     choices: [none, minimal, low, medium, high, xhigh, max, ultra]
     label: "Peak slot — reasoning level"
-    description: "The /reasoning levels. Unsupported levels are clamped to the nearest weaker one."
+    description: "Picked from the levels the provider publishes for the chosen backup model (Settings → Plugins lists them). Unsupported levels are clamped to the nearest weaker one."
   auto_switch:
     type: bool
     default: true

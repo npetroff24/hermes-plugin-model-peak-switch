@@ -433,3 +433,70 @@ def test_catalog_cache_file_roundtrip(tmp_path, monkeypatch):
 def test_version_matches_the_manifest():
     manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
     assert f'version: {ps.PLUGIN_VERSION}' in manifest
+
+
+# --------------------------------------------------------------------------- stale-tolerant catalog
+
+def test_stale_catalog_still_switches():
+    """A day-old catalog is used, not discarded: windows change rarely, silence is worse."""
+    ctx = setup()
+    old = time.time() - 40 * 3600
+    ctx.state.set(ps._STATE_CATALOG, {"fetched_at": old, "url": CATALOG_URL, "models": CATALOG})
+    ps._CATALOG_MEMO = (old, CATALOG_URL, CATALOG)
+    windows, source = ps.peak_windows(BASE, BASE_URL, PROVIDER)
+    assert source == "auto" and len(windows) == 2
+    out = ps._eval(tue_peak(), BASE, BASE_URL, PROVIDER)
+    assert out["reason"] == "ok" and out["phase"] == "peak"
+    assert out["catalog_fetched_at"] == old
+
+
+def test_failed_refresh_keeps_the_previous_catalog(monkeypatch):
+    setup()
+
+    def boom(url):
+        raise RuntimeError("provider catalog down")
+
+    monkeypatch.setattr(ps, "_fetch_catalog", boom)
+    models = ps._catalog(force=True, base_url=BASE_URL, provider=PROVIDER)
+    assert models == CATALOG
+    # and the agent still switches on the kept windows
+    assert ps._eval(tue_peak(), BASE, BASE_URL, PROVIDER)["phase"] == "peak"
+
+
+def test_failed_refresh_without_cache_is_empty_not_fatal(monkeypatch):
+    ctx = setup()
+    ctx.state.set(ps._STATE_CATALOG, None)
+    ps._CATALOG_MEMO = (0.0, "", {})
+    monkeypatch.setattr(ps, "_read_catalog_file", lambda: {})
+    monkeypatch.setattr(ps, "_fetch_catalog", lambda url: (_ for _ in ()).throw(RuntimeError("down")))
+    assert ps._catalog(force=True, base_url=BASE_URL, provider=PROVIDER) == {}
+    assert ps._eval(tue_peak(), BASE, BASE_URL, PROVIDER)["reason"] == "catalog_missing"
+
+
+def test_refresh_runs_once_per_day(monkeypatch):
+    import contextlib
+    ctx = setup(peak_model=OTHER)
+    fetched = []
+    monkeypatch.setattr(ps, "_catalog", lambda **kwargs: fetched.append(kwargs) or CATALOG)
+    monkeypatch.setattr(ps, "_refresh_slot", lambda: contextlib.nullcontext(True))
+    assert ps.refresh_catalog_if_due() is False          # fresh: no fetch
+    assert fetched == []
+    old = time.time() - 25 * 3600
+    ctx.state.set(ps._STATE_CATALOG, {"fetched_at": old, "url": CATALOG_URL, "models": CATALOG})
+    ps._CATALOG_MEMO = (old, CATALOG_URL, CATALOG)
+    assert ps.refresh_catalog_if_due() is True
+    assert fetched and fetched[0]["force"] is True
+
+
+def test_snapshot_carries_effort_and_catalog_age(tmp_path, monkeypatch):
+    setup(peak_model=OTHER)
+    ps._LAST_SNAPSHOT = ""
+    target = tmp_path / "status.json"
+    monkeypatch.setattr(ps, "_snapshot_path", lambda: target)
+    out = ps._eval(tue_peak(), BASE, BASE_URL, PROVIDER)
+    ps._write_snapshot(out, at="2026-12-01T02:00:00+00:00")
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert payload["peak_effort"] == "high"
+    assert payload["peak_effort_effective"] == "high"      # muse supports high
+    assert payload["catalog_age_hours"] is not None
+    assert payload["catalog_fetched_at"] > 0

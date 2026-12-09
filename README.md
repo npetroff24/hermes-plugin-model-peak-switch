@@ -55,7 +55,7 @@ automatic switching.
 | key | default | meaning |
 |---|---|---|
 | `peak_model` | **required** | backup model on the same provider route |
-| `peak_effort` | `high` | reasoning level for the backup model (clamped to supported levels) |
+| `peak_effort` | `medium` | reasoning level for the backup model; the choices are the provider's levels for that model, an unsupported level clamps to the nearest weaker one |
 | `auto_switch` | `true` | automatic switching |
 | `windows_source` | `auto` | `auto` = `cost.multipliers`, `manual` = the string below |
 | `manual_windows` | `""` | `mon-fri 01:00-04:00,06:00-10:00 x2` (UTC) |
@@ -75,7 +75,8 @@ the reason. The chip is not available in the terminal CLI — there `/peak` and 
 indicators.
 
 The same desktop half adds **Settings → Plugins → Model Peak Switch**: a read-only main model, a
-backup-model list from the provider's public catalog, and Refresh. A model that no longer exists
+backup-model list from the provider's public catalog, a reasoning-level list taken from the levels the
+provider publishes for the chosen backup model, and Refresh. A model that no longer exists
 stays visible as `(not in catalog)` instead of silently disappearing.
 
 ![Status bar chip](docs/statusbar.png)
@@ -96,9 +97,13 @@ is refused — the HTTP client and credentials belong to one route.
 ## Disclosure
 
 - **Network:** `GET <base_url>/models` (or an explicit `catalog_url`, or the opencode defaults) —
-  the provider's public model catalog, sent without credentials, only from `/peak check` and
-  `/peak windows`. The `llm_request` hot path never makes a network call; the result is cached in
-  memory and plugin state for six hours.
+  the provider's public model catalog, sent without credentials. A background thread fetches it once
+  a day (and `/peak check` / `/peak windows` on demand). The `llm_request` hot path never makes a
+  network call; the catalog is cached in memory, plugin state and `catalog.json` with no expiry — when
+  a refresh fails, the previous windows keep working and the snapshot shows their age.
+- **Background thread:** one daemon thread per process, waking every 30 minutes to check the cache
+  age; only one process fetches at a time (`refresh.lock`). It dies with the process — there is no
+  daemon outside Hermes.
 - **Reads:** `display.language` and `model.default` from the Hermes config, to follow the UI
   language and the configured model.
 - **Writes:** `status.json` and `catalog.json` in `<hermes home>/plugin-data/model-peak-switch/`
