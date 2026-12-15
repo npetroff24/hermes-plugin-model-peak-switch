@@ -80,12 +80,15 @@ function SettingsPage({ ctx }) {
   const load = async (refresh) => {
     pageState.set({ ...pageState.get(), error: '', busy: true })
     try {
-      const status = await ctx.rest('/status')
-      let catalog = await ctx.rest('/models')
+      const [status, catalog] = await Promise.all([
+        ctx.rest('/status'),
+        ctx.rest('/models'),
+      ])
+      let models = catalog && Array.isArray(catalog.models) ? catalog.models : []
       if (refresh || !catalog || !catalog.ready) {
-        catalog = await ctx.rest('/refresh', { method: 'POST' })
+        const fetched = await ctx.rest('/refresh', { method: 'POST' })
+        if (fetched && Array.isArray(fetched.models)) models = fetched.models
       }
-      const models = catalog && Array.isArray(catalog.models) ? catalog.models : []
       pageState.set({ models, status, error: catalog && catalog.ok === false ? catalog.error : '', busy: false })
     } catch (err) {
       pageState.set({ ...pageState.get(), error: String(err && err.message ? err.message : err), busy: false })
