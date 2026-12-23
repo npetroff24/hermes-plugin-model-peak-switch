@@ -7,11 +7,15 @@
  * The desktop half of a unified package ships opt-in: enable it once in Capabilities → Plugins.
  */
 import { useState, useEffect } from 'react'
-import { atom, host, useValue, Button, ListRow, STATUSBAR_AREAS, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@hermes/plugin-sdk'
+import { atom, host, useValue, Button, ListRow, STATUSBAR_AREAS, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const data = atom({ text: 'Peak: …', title: 'model-peak-switch' })
+const data = atom({ text: 'Peak: …', title: 'model-peak-switch', auto: true })
 const pageState = atom({ models: [], status: null, selected: '', effort: '', error: '', busy: false })
+let chipRefresh = () => {}
+
+/** Settings ▸ Plugins deep link for this plugin's own page (hash router, ?tab=plugins). */
+const SETTINGS_HASH = '#/settings?tab=plugins&plugin=model-peak-switch:settings'
 
 const LADDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
@@ -63,14 +67,50 @@ function inPeakNow(s) {
                       : (minute >= w.start || minute < w.end)))
 }
 
-function Chip({ data: store }) {
+function onChip(ctx, autoOff) {
+  try {
+    ctx.runAction?.('nav.settings')
+  } catch {
+    // Older hosts without runAction: fall back to the hash link below.
+  }
+  window.location.hash = SETTINGS_HASH
+  return autoOff
+}
+
+function Chip({ data: store, ctx }) {
   const snap = useValue(store)
-  return jsx('button', {
-    type: 'button',
-    className: 'inline-flex h-full items-center gap-1 bg-transparent px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
+  const autoOff = Boolean(snap.auto === false)
+  return jsxs('span', {
+    className: 'inline-flex h-full items-center gap-1.5',
     title: snap.title,
-    children: snap.text,
+    children: [
+      jsx('button', {
+        type: 'button',
+        className: 'callable inline-flex h-full items-center bg-transparent px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
+        title: snap.title,
+        onClick: () => onChip(ctx, autoOff),
+        children: snap.text,
+      }),
+      jsx(Switch, {
+        checked: !autoOff,
+        onCheckedChange: on => toggleAuto(ctx, on),
+        title: autoOff ? 'Automatic switching is off' : 'Automatic switching is on',
+        className: 'scale-[0.7]',
+      }),
+    ],
   })
+}
+
+function toggleAuto(ctx, on) {
+  const [prev, titlePrev] = [data.get().text, data.get().title]
+  const nextAuto = Boolean(on)
+  data.set({ ...data.get(), auto: nextAuto, text: nextAuto ? prev : `Peak: off`, title: nextAuto ? titlePrev : 'Automatic switching is off — click for settings' })
+  ctx.rest('/toggle', { method: 'POST', body: { auto_switch: nextAuto } })
+    .then(() => chipRefresh())
+    .catch(() => {
+      data.set({ ...data.get(), auto: !nextAuto, text: 'Peak: ?', title: 'Could not change automatic switching — try again' })
+      chipRefresh()
+    })
 }
 
 function SettingsPage({ ctx }) {
@@ -207,7 +247,7 @@ export default {
       area: STATUSBAR_AREAS.right,
       order: 120,
       toggleLabel: 'Peak model',
-      render: () => jsx(Chip, { data }),
+      render: () => jsx(Chip, { data, ctx }),
     })
 
     ctx.registerSettingsPage?.({
@@ -260,9 +300,10 @@ export default {
           text = 'Peak: …'
           title = 'model-peak-switch: waiting for the first request'
         }
-        data.set({ text, title })
+        data.set({ text, title, auto: s.auto !== false, phase, peak: s.peak || '', shown: s.shown || '' })
       }).catch(() => {})
     }
+    chipRefresh = load
     load()
     ctx.setInterval(load, 15000)
   },

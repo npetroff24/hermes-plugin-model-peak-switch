@@ -137,3 +137,24 @@ async def refresh() -> dict:
     except Exception as exc:
         return {"ok": False, "error": f"cache write failed: {exc}"}
     return {"ok": True, **_models_payload()}
+
+
+@router.post("/toggle")
+async def toggle(body: dict) -> dict:
+    """Switch automatic switching on/off from the chip (same effect as /peak on|off).
+
+    Writes the plugin's durable ``auto`` flag (state, namespaced exactly like the agent half).
+    """
+    enabled = body.get("auto_switch")
+    if not isinstance(enabled, bool):
+        return {"ok": False, "error": "auto_switch must be a boolean"}
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+        from hermes_cli.plugins_state import PluginState
+
+        plugin_data_dir("model-peak-switch")  # forces the profile-scoped data root to exist
+        PluginState("model-peak-switch", "agent-plugin-model-peak-switch-32628959").set(
+            "auto", enabled)
+    except Exception as exc:
+        return {"ok": False, "error": f"state write failed: {exc}"}
+    return {"ok": True, "auto_switch": enabled}
