@@ -500,3 +500,21 @@ def test_snapshot_carries_effort_and_catalog_age(tmp_path, monkeypatch):
     assert payload["peak_effort_effective"] == "high"      # muse supports high
     assert payload["catalog_age_hours"] is not None
     assert payload["catalog_fetched_at"] > 0
+
+
+def test_freshest_catalog_wins_over_older_state(monkeypatch):
+    """An explicit /refresh on the settings page reaches the agent on its next request."""
+    ctx = setup()
+    old = time.time() - 20 * 3600
+    ctx.state.set(ps._STATE_CATALOG, {"fetched_at": old, "url": CATALOG_URL, "models": CATALOG})
+    ps._CATALOG_MEMO = (old, CATALOG_URL, CATALOG)
+    fresh = {
+        "fetched_at": time.time(),
+        "url": CATALOG_URL,
+        "models": {**CATALOG, "new-model": {"efforts": ["low"], "output": 1000,
+                                            "multipliers": []}},
+    }
+    monkeypatch.setattr(ps, "_read_catalog_file", lambda: fresh)
+    got = ps._catalog(base_url=BASE_URL, provider=PROVIDER)
+    assert "new-model" in got
+    assert ps._catalog_fetched_at(CATALOG_URL) == fresh["fetched_at"]

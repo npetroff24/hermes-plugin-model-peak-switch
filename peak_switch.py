@@ -29,7 +29,7 @@ from . import peak_windows as pw
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "model-peak-switch"
-PLUGIN_VERSION = "3.1.4"
+PLUGIN_VERSION = "3.1.5"
 EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_BASE_URLS = {
     "opencode-go": "https://opencode.ai/zen/go/v1",
@@ -343,44 +343,42 @@ def _write_catalog_file(url: str, models: dict[str, dict]) -> None:
         logger.debug("model-peak-switch: catalog cache write failed", exc_info=True)
 
 
-def _catalog_cached(url: str) -> dict[str, dict]:
-    """Last known catalog: memory -> plugin state -> plugin-data file.
+def _catalog_cached_entry(url: str) -> tuple[float, dict[str, dict]]:
+    """Newest catalog for *url* among memory, plugin state and plugin-data file.
 
-    Age never invalidates a cached catalog: the windows of a model change rarely, and a stale
-    catalog is always better than "no windows" (which silently disables switching). The age only
-    decides when the refresher fetches again.
+    Age never invalidates a cached catalog: windows change rarely, and a stale catalog is better
+    than "no windows" (which silently disables switching). Freshness decides which copy wins and
+    when the refresher fetches again, so an explicit /refresh on the settings page takes effect
+    on the very next request instead of waiting for the agent's own daily pass.
     """
-    global _CATALOG_MEMO
+    candidates: list[tuple[float, dict[str, dict]]] = []
     memo_at, memo_url, memo_value = _CATALOG_MEMO
     if memo_value and memo_url == url:
-        return memo_value
+        candidates.append((float(memo_at or 0.0), memo_value))
     stored = _state_get(_STATE_CATALOG) or {}
     if (isinstance(stored, dict) and stored.get("url") == url
             and isinstance(stored.get("models"), dict) and stored["models"]):
-        _CATALOG_MEMO = (float(stored.get("fetched_at") or 0.0), url, stored["models"])
-        return stored["models"]
+        candidates.append((float(stored.get("fetched_at") or 0.0), stored["models"]))
     from_file = _read_catalog_file()
     if (from_file.get("url") == url and isinstance(from_file.get("models"), dict)
             and from_file["models"]):
-        _CATALOG_MEMO = (float(from_file.get("fetched_at") or 0.0), url, from_file["models"])
-        return from_file["models"]
-    return {}
+        candidates.append((float(from_file.get("fetched_at") or 0.0), from_file["models"]))
+    if not candidates:
+        return 0.0, {}
+    return max(candidates, key=lambda pair: pair[0])
+
+
+def _catalog_cached(url: str) -> dict[str, dict]:
+    global _CATALOG_MEMO
+    stamp, models = _catalog_cached_entry(url)
+    if models:
+        _CATALOG_MEMO = (stamp, url, models)
+    return models
 
 
 def _catalog_fetched_at(url: str) -> float:
-    """When the cached catalog for *url* was fetched (0.0 when there is none)."""
-    memo_at, memo_url, memo_value = _CATALOG_MEMO
-    if memo_value and memo_url == url and memo_at:
-        return memo_at
-    stored = _state_get(_STATE_CATALOG) or {}
-    if isinstance(stored, dict) and stored.get("url") == url:
-        stamp = float(stored.get("fetched_at") or 0.0)
-        if stamp:
-            return stamp
-    from_file = _read_catalog_file()
-    if from_file.get("url") == url:
-        return float(from_file.get("fetched_at") or 0.0)
-    return 0.0
+    """When the freshest cached catalog for *url* was fetched (0.0 when there is none)."""
+    return _catalog_cached_entry(url)[0]
 
 
 def _catalog_age_seconds(url: str) -> Optional[float]:

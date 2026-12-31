@@ -135,7 +135,16 @@ function SettingsPage({ ctx }) {
     }
   }
 
-  useEffect(() => { load(false) }, [])
+  useEffect(() => {
+    load(false)
+    // Keep the status row live without touching the locally chosen model/effort.
+    const timer = setInterval(() => {
+      ctx.rest('/status').then(status => {
+        if (status) pageState.set({ ...pageState.get(), status })
+      }).catch(() => {})
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [])
 
   const persist = async (patch) => {
     setSaving(Object.keys(patch).join(','))
@@ -145,8 +154,16 @@ function SettingsPage({ ctx }) {
         key: 'model-peak-switch',
         values: patch,
       })
+      // The agent half writes status.json on its next request, so a status read here can still
+      // carry the previous model. Trust the choice we just saved; let the poller refresh status.
+      pageState.set({
+        ...pageState.get(),
+        selected: patch.peak_model !== undefined ? patch.peak_model : pageState.get().selected,
+        effort: patch.peak_effort !== undefined ? patch.peak_effort : pageState.get().effort,
+        error: '',
+      })
       const status = await ctx.rest('/status')
-      pageState.set({ ...pageState.get(), status, ...patch, error: '' })
+      if (status) pageState.set({ ...pageState.get(), status })
     } catch (err) {
       pageState.set({ ...pageState.get(), error: String(err && err.message ? err.message : err) })
     } finally {
